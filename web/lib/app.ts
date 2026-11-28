@@ -1,5 +1,10 @@
 /**
- * App entry: registers web components. Keep this file a list of imports. Each
- * component registers itself, and esbuild tree-shakes nothing away by accident.
+ * App entry. Installs the platform's client conventions, then registers web
+ * components. Keep it a list: each component registers itself.
  */
+import { installActionHooks } from "./actions.ts";
+import { installStream } from "./stream.ts";
 import "../components/connection-status.ts";
+
+installActionHooks();
+installStream();

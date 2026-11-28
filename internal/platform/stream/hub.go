@@ -1,0 +1,339 @@
+// Package stream pushes committed changes to browsers over Server-Sent Events.
+//
+// The node's projector feeds a hub after each commit. The hub renders every event
+// once per channel, into HTML partials that htmx morphs into the page, and keeps the
+// results in a ring buffer. Each SSE connection only copies bytes from the ring. That
+// means there are no per-connection consumers, fan-out costs memory bandwidth only,
+// and a reconnect with Last-Event-ID resumes exactly where it left off. If a gap
+// outlives the ring, it's replayed from the event log. If it's too old even for that,
+// the client is told to reload (stream.reset).
+//
+// Modules declare channels and how events render on them:
+//
+//	stream.On(k.Stream, "notes", func(ctx context.Context, e catalog.Event[NoteCreated]) templ.Component {
+//	    return noteAppended(e.Data) // e.g. <hx-partial hx-target="#notes" hx-swap="beforeend">…
+//	})
+package stream
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/a-h/templ"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
+)
+
+// RingSize is how many rendered events each node keeps for reconnects.
+const RingSize = 4096
+
+// MaxReplay bounds a catch-up from the log. Beyond it, the client reloads instead.
+const MaxReplay = 10_000
+
+type renderFunc func(ctx context.Context, env catalog.Envelope) (templ.Component, error)
+
+type renderReg struct {
+	channel string
+	typ     reflect.Type
+	fn      renderFunc
+}
+
+// frame is one event, rendered for every channel that carries it.
+type frame struct {
+	seq    uint64
+	tenant string
+	name   string
+	html   map[string][]byte // channel → SSE "data:" lines
+	json   []byte            // SSE "data:" line with the envelope JSON
+}
+
+// Hub fans committed events out to stream connections.
+type Hub struct {
+	cat  *catalog.Catalog
+	proj *projection.Projector
+	log  *slog.Logger
+	el   *eventlog.Log
+
+	// BaseContext is the context renderers run with (e.g. carrying the UI Env).
+	BaseContext func() context.Context
+
+	regs      []renderReg
+	renderers map[string][]renderReg // event name → renderers
+	channels  map[string]bool
+
+	inMu    sync.Mutex
+	inbox   [][]catalog.Envelope
+	inReady chan struct{}
+
+	mu      sync.Mutex
+	ring    []*frame // ascending seq
+	floor   uint64   // ring holds every frame with seq in (floor, head]
+	head    uint64
+	init    bool
+	changed chan struct{}
+}
+
+// New creates a hub and subscribes it to the projector.
+func New(c *catalog.Catalog, p *projection.Projector, log *slog.Logger) *Hub {
+	h := &Hub{
+		cat: c, proj: p, log: log.With("component", "stream"),
+		BaseContext: context.Background,
+		channels:    map[string]bool{},
+		inReady:     make(chan struct{}, 1),
+		changed:     make(chan struct{}),
+	}
+	p.Subscribe(h.enqueue)
+	return h
+}
+
+// Channel declares a channel without renderers. Use it for JSON-only channels.
+func (h *Hub) Channel(name string) { h.channels[name] = true }
+
+// On renders events of type E onto a channel. The component should produce
+// <hx-partial> / hx-swap-oob elements, and it's rendered once per event, not once per
+// viewer. Return nil to skip an event.
+func On[E any](h *Hub, channel string, fn func(ctx context.Context, e catalog.Event[E]) templ.Component) {
+	h.channels[channel] = true
+	h.regs = append(h.regs, renderReg{
+		channel: channel,
+		typ:     reflect.TypeFor[E](),
+		fn: func(ctx context.Context, env catalog.Envelope) (templ.Component, error) {
+			e, err := catalog.Decode[E](env)
+			if err != nil {
+				return nil, err
+			}
+			return fn(ctx, e), nil
+		},
+	})
+}
+
+// HasChannel reports whether a channel is declared.
+func (h *Hub) HasChannel(name string) bool { return h.channels[name] }
+
+// Start resolves renderers and begins rendering. ctx bounds the hub's lifetime.
+func (h *Hub) Start(ctx context.Context, el *eventlog.Log) error {
+	h.el = el
+	h.renderers = map[string][]renderReg{}
+	for _, r := range h.regs {
+		def, ok := h.cat.EventFor(r.typ)
+		if !ok {
+			return fmt.Errorf("stream: renderer for unregistered event type %s", r.typ)
+		}
+		h.renderers[def.Name] = append(h.renderers[def.Name], r)
+	}
+	go h.run(ctx)
+	return nil
+}
+
+// enqueue is the projector callback. It must not block.
+func (h *Hub) enqueue(batch []catalog.Envelope) {
+	h.inMu.Lock()
+	h.inbox = append(h.inbox, batch)
+	h.inMu.Unlock()
+	select {
+	case h.inReady <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Hub) run(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.inReady:
+		}
+		h.inMu.Lock()
+		batches := h.inbox
+		h.inbox = nil
+		h.inMu.Unlock()
+		for _, batch := range batches {
+			h.ingest(ctx, batch)
+		}
+	}
+}
+
+func (h *Hub) ingest(ctx context.Context, batch []catalog.Envelope) {
+	frames := make([]*frame, 0, len(batch))
+	for _, env := range batch {
+		if f := h.render(ctx, env); f != nil {
+			frames = append(frames, f)
+		}
+	}
+	last := batch[len(batch)-1].Seq
+
+	h.mu.Lock()
+	if !h.init {
+		h.init = true
+		h.floor = batch[0].Seq - 1
+	}
+	h.ring = append(h.ring, frames...)
+	if over := len(h.ring) - RingSize; over > 0 {
+		h.floor = h.ring[over-1].seq
+		h.ring = append(h.ring[:0:0], h.ring[over:]...)
+	}
+	h.head = last
+	close(h.changed)
+	h.changed = make(chan struct{})
+	h.mu.Unlock()
+}
+
+// render produces a frame, or nil when no channel carries the event.
+func (h *Hub) render(ctx context.Context, env catalog.Envelope) *frame {
+	regs := h.renderers[env.Name]
+	if len(regs) == 0 {
+		return nil
+	}
+	f := &frame{seq: env.Seq, tenant: env.Tenant, name: env.Name, html: map[string][]byte{}}
+	rctx := h.BaseContext()
+	for _, r := range regs {
+		c, err := r.fn(rctx, env)
+		if err != nil {
+			h.log.ErrorContext(ctx, "render", "event", env.Name, "seq", env.Seq, "err", err)
+			continue
+		}
+		if c == nil {
+			continue
+		}
+		var buf bytes.Buffer
+		if err := c.Render(rctx, &buf); err != nil {
+			h.log.ErrorContext(ctx, "render", "event", env.Name, "seq", env.Seq, "err", err)
+			continue
+		}
+		f.html[r.channel] = append(f.html[r.channel], dataLines(buf.Bytes())...)
+	}
+	b, _ := json.Marshal(env)
+	f.json = dataLines(b)
+	return f
+}
+
+// dataLines encodes a payload as SSE data lines ("data: …\n" per line).
+func dataLines(b []byte) []byte {
+	var out bytes.Buffer
+	for line := range bytes.SplitSeq(bytes.TrimRight(b, "\n"), []byte("\n")) {
+		out.WriteString("data: ")
+		out.Write(bytes.TrimRight(line, "\r"))
+		out.WriteByte('\n')
+	}
+	return out.Bytes()
+}
+
+// sub is one connection's view: which tenant and channels, and whether it wants JSON.
+type sub struct {
+	tenant   string
+	channels []string
+	json     bool
+}
+
+type position int
+
+const (
+	posOK     position = iota // frames returned; cursor advanced to head
+	posBehind                 // cursor older than the ring: replay from the log
+	posAhead                  // cursor newer than the hub has seen
+)
+
+// since returns frames after cursor that match s, the new cursor and a change channel.
+func (h *Hub) since(cursor uint64, s sub) ([]*frame, uint64, position, <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.init {
+		seq := h.proj.Seq() // nothing ingested yet: everything up to here is already settled
+		switch {
+		case cursor < seq:
+			return nil, cursor, posBehind, h.changed
+		case cursor > seq:
+			return nil, cursor, posAhead, h.changed
+		}
+		return nil, cursor, posOK, h.changed
+	}
+	if cursor < h.floor {
+		return nil, cursor, posBehind, h.changed
+	}
+	if cursor > h.head {
+		return nil, cursor, posAhead, h.changed
+	}
+	i := sort.Search(len(h.ring), func(i int) bool { return h.ring[i].seq > cursor })
+	var out []*frame
+	for _, f := range h.ring[i:] {
+		if f.tenant == s.tenant && s.wants(f) {
+			out = append(out, f)
+		}
+	}
+	return out, h.head, posOK, h.changed
+}
+
+func (s sub) wants(f *frame) bool {
+	for _, ch := range s.channels {
+		if _, ok := f.html[ch]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// encode writes a frame as SSE messages for s.
+func (s sub) encode(w *bytes.Buffer, f *frame) {
+	id := fmt.Sprintf("id: %d\n", f.seq)
+	var html bool
+	for _, ch := range s.channels {
+		if d, ok := f.html[ch]; ok && len(d) > 0 {
+			if !html {
+				w.WriteString(id)
+				html = true
+			}
+			w.Write(d)
+		}
+	}
+	if html {
+		w.WriteByte('\n')
+	}
+	if s.json {
+		w.WriteString("event: " + f.name + "\n")
+		w.WriteString(id)
+		w.Write(f.json)
+		w.WriteByte('\n')
+	}
+}
+
+// replay renders (from, to] for s straight from the log.
+func (h *Hub) replay(ctx context.Context, s sub, from, to uint64, emit func(*frame) error) error {
+	if h.el == nil || from >= to {
+		return nil
+	}
+	envs, err := h.el.Read(ctx, eventlog.TenantFilter(s.tenant), from+1, to)
+	if err != nil {
+		return err
+	}
+	for _, env := range envs {
+		if f := h.render(ctx, env); f != nil && s.wants(f) {
+			if err := emit(f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func parseChannels(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range raw {
+		for c := range strings.SplitSeq(r, ",") {
+			if c = strings.TrimSpace(c); c != "" && !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}

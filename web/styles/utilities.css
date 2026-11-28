@@ -10,3 +10,5 @@
 .mono { font-family: var(--font-mono); }
 .text-center { text-align: center; }
 .full { inline-size: 100%; }
+
+.grow { flex: 1 1 0; min-inline-size: 0; }

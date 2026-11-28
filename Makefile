@@ -20,8 +20,10 @@ dev: ## Run with live reload (Go restarts, CSS hot-swaps, page reloads)
 	@$(GO) run ./cmd/dev
 
 .PHONY: gen
-gen: ## Generate code (templ)
+gen: ## Generate code: templ views, sqlc queries, catalog → TS types + JSON Schema
 	@$(GO) tool templ generate -log-level error
+	@$(TOOLS) sqlc generate
+	@$(GO) run ./cmd/app gen .
 
 .PHONY: web
 web: ## Build production web assets into web/dist
@@ -59,6 +61,7 @@ budget: build ## Enforce payload, size, cold-start and latency budgets
 
 .PHONY: ci
 ci: check test budget ## Everything CI runs
+	@git diff --exit-code --stat -- web/gen '*/store/*.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }
 
 ## —— Ship ——————————————————————————————————————————————————
 .PHONY: build
@@ -82,7 +85,7 @@ vendor: ## Refresh vendored htmx (HTMX_VERSION=x.y.z) and re-pin checksums
 .PHONY: tidy
 tidy: ## Tidy Go modules
 	@$(GO) mod tidy
-	@$(GO) mod tidy -modfile=tools/go.mod
+	@cd tools && $(GO) mod tidy
 
 .PHONY: clean
 clean: ## Remove build output

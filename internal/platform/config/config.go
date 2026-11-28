@@ -30,6 +30,8 @@ type Config struct {
 	Addr            string        // listen address, e.g. ":8080"
 	PublicURL       *url.URL      // externally visible origin, e.g. https://app.example.com
 	DataDir         string        // directory for SQLite, JetStream and blobs
+	NATSURL         string        // external NATS cluster; empty = embedded server
+	Node            string        // this node's name (logs, NATS client name)
 	WebDir          string        // dev only: serve assets from disk instead of the embedded FS
 	LogLevel        slog.Level    // debug | info | warn | error
 	ShutdownTimeout time.Duration // graceful-shutdown budget
@@ -59,6 +61,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		Addr:    get("APP_ADDR", ":8080"),
 		DataDir: get("APP_DATA_DIR", "./data"),
 		WebDir:  get("APP_WEB_DIR", "web/dist"),
+		NATSURL: get("APP_NATS_URL", ""),
+		Node:    get("APP_NODE", hostname()),
 	}
 
 	switch c.Env {
@@ -87,4 +91,11 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	c.PublicURL = u
 
 	return c, errors.Join(errs...)
+}
+
+func hostname() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "node"
 }

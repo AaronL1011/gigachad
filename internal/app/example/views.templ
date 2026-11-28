@@ -1,0 +1,79 @@
+package example
+
+import (
+	"github.com/aaronl1011/bootstrap-template/internal/app/example/store"
+	"github.com/aaronl1011/bootstrap-template/internal/ui"
+)
+
+// Channel carries live note changes.
+const Channel = "example.notes"
+
+templ Page(notes []store.ListNotesRow, cursor uint64) {
+	@ui.Shell("Notes · example") {
+		@ui.Stream(cursor, Channel)
+		<section class="stack" data-gap="m">
+			<p class="eyebrow">Example module</p>
+			<h1>Notes</h1>
+			<p class="lede prose">
+				Open this page in two tabs. Every change is an action, recorded as an event, projected into SQLite
+				and streamed to every tab. It works without JavaScript too.
+			</p>
+			@ui.ActionForm("notes.create.v1", templ.Attributes{"class": "cluster", "data-reset": true}) {
+				<label class="visually-hidden" for="new-note">New note</label>
+				<input id="new-note" class="input grow" name="title" required maxlength="200" placeholder="Write a note…" autocomplete="off"/>
+				<button class="btn primary">Add</button>
+			}
+			<ul id="notes" class="notes stack" data-gap="2xs" role="list">
+				for _, n := range notes {
+					@Row(n)
+				}
+			</ul>
+			<p class="notes-empty muted">No notes yet.</p>
+			@ui.ActionForm("notes.clear_done.v1", nil) {
+				<button class="btn ghost">Clear done</button>
+			}
+		</section>
+	}
+}
+
+templ Row(n store.ListNotesRow) {
+	<li id={ rowID(n.ID.String()) } class="note card cluster" data-done?={ n.Done }>
+		@ui.ActionForm("notes.set_done.v1", nil) {
+			<input type="hidden" name="note_id" value={ n.ID.String() }/>
+			<input type="hidden" name="done" value={ boolStr(!n.Done) }/>
+			<button class="btn ghost check" aria-pressed={ boolStr(n.Done) } aria-label="Done">
+				if n.Done {
+					✓
+				} else {
+					○
+				}
+			</button>
+		}
+		@ui.ActionForm("notes.rename.v1", templ.Attributes{"class": "grow", "hx-trigger": "change"}) {
+			<input type="hidden" name="note_id" value={ n.ID.String() }/>
+			<label class="visually-hidden" for={ "title-" + n.ID.String() }>Title</label>
+			<input id={ "title-" + n.ID.String() } class="input bare" name="title" value={ n.Title } required maxlength="200"/>
+		}
+		@ui.ActionForm("notes.delete.v1", nil) {
+			<input type="hidden" name="note_id" value={ n.ID.String() }/>
+			<button class="btn ghost" aria-label="Delete">✕</button>
+		}
+	</li>
+}
+
+// Stream partials: rendered once per event, morphed into every subscribed tab.
+templ appended(n store.ListNotesRow) {
+	<hx-partial hx-target="#notes" hx-swap="beforeend">
+		@Row(n)
+	</hx-partial>
+}
+
+templ morphed(n store.ListNotesRow) {
+	<hx-partial hx-target={ "#" + rowID(n.ID.String()) } hx-swap="outerMorph">
+		@Row(n)
+	</hx-partial>
+}
+
+templ removed(noteID string) {
+	<hx-partial hx-target={ "#" + rowID(noteID) } hx-swap="delete"></hx-partial>
+}

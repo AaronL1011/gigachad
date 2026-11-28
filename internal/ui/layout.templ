@@ -1,8 +1,11 @@
 package ui
 
-// htmxConfig keeps htmx CSP-clean: no injected <style>, no eval-based features. It also
-// turns on View Transitions for swaps.
-const htmxConfig = `{"includeIndicatorCSS":false,"transitions":true,"prefix":""}`
+// htmxConfig keeps htmx CSP-clean: no injected <style>, no eval-based features.
+// View Transitions are opt-in per swap (hx-swap="… transition:true"), not global.
+// Streamed updates arrive while the user is interacting, and a running view
+// transition sends clicks to the transition overlay, so background changes must
+// never start one. Page navigations still cross-fade via CSS @view-transition.
+const htmxConfig = `{"includeIndicatorCSS":false,"transitions":false,"prefix":""}`
 
 // Page is the document shell every full page renders inside.
 templ Page(title string) {

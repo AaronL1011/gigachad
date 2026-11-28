@@ -21,9 +21,14 @@ type envKey struct{}
 func WithEnv(env Env) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), envKey{}, env)))
+			next.ServeHTTP(w, r.WithContext(ContextWithEnv(r.Context(), env)))
 		})
 	}
+}
+
+// ContextWithEnv returns ctx carrying env (for rendering outside a request, e.g. streams).
+func ContextWithEnv(ctx context.Context, env Env) context.Context {
+	return context.WithValue(ctx, envKey{}, env)
 }
 
 // EnvFrom returns the request's Env.

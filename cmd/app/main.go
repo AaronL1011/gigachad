@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/app/home"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 )
@@ -10,5 +11,6 @@ import (
 func main() {
 	kernel.Main(
 		home.Module(),
+		example.Module(), // reference module: delete freely
 	)
 }

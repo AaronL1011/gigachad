@@ -1,0 +1,212 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+)
+
+// Path is the SSE endpoint.
+const Path = "/stream"
+
+// Heartbeat keeps idle connections alive through proxies and refreshes the client's cursor.
+var Heartbeat = 20 * time.Second
+
+// AheadTimeout is how long a connection whose cursor is ahead of this node waits for
+// the node to catch up before telling the client to reload.
+var AheadTimeout = 5 * time.Second
+
+// Handler serves GET /stream?ch=<channel>[&ch=…][&after=<seq>][&json=1].
+//
+// The resume cursor is Last-Event-ID (set by the client on reconnect) if present,
+// otherwise ?after (the sequence the page was rendered at, so nothing falls between
+// render and connect), and otherwise "now". The stream ends when draining closes.
+func (h *Hub) Handler(draining <-chan struct{}) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who, ok := identity.From(r.Context())
+		if !ok || identity.ValidTenant(who.Tenant) != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		q := r.URL.Query()
+		s := sub{tenant: who.Tenant, channels: parseChannels(q["ch"]), json: q.Get("json") == "1"}
+		if len(s.channels) == 0 {
+			http.Error(w, "no channels (?ch=…)", http.StatusBadRequest)
+			return
+		}
+		for _, c := range s.channels {
+			if !h.HasChannel(c) {
+				http.Error(w, "unknown channel "+strconv.Quote(c), http.StatusBadRequest)
+				return
+			}
+		}
+
+		cursor, err := startCursor(r, h)
+		if err != nil {
+			http.Error(w, "bad cursor", http.StatusBadRequest)
+			return
+		}
+
+		rc := http.NewResponseController(w)
+		hd := w.Header()
+		hd.Set("Content-Type", "text/event-stream")
+		hd.Set("Cache-Control", "no-store")
+		hd.Set("X-Accel-Buffering", "no") // disable proxy buffering (nginx)
+		w.WriteHeader(http.StatusOK)
+
+		ctx := r.Context()
+		var buf bytes.Buffer
+		flush := func() error {
+			if buf.Len() == 0 {
+				return nil
+			}
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_, err := w.Write(buf.Bytes())
+			buf.Reset()
+			if err == nil {
+				err = rc.Flush()
+			}
+			return err
+		}
+		// The retry hint (ms) only applies when paired with data, so it rides on a
+		// tiny named open event that clients may ignore.
+		buf.WriteString("retry: 1000\nevent: stream.open\ndata: {\"seq\":" + strconv.FormatUint(cursor, 10) + "}\n\n")
+		if flush() != nil {
+			return
+		}
+
+		sent := cursor // the last id the client has seen
+		tick := time.NewTicker(Heartbeat)
+		defer tick.Stop()
+		for {
+			frames, next, pos, changed := h.since(cursor, s)
+			switch pos {
+			case posBehind:
+				_, floor, _, _ := h.bounds()
+				if floor-cursor > MaxReplay {
+					h.reset(&buf)
+					_ = flush()
+					return
+				}
+				err := h.replay(ctx, s, cursor, floor, func(f *frame) error {
+					s.encode(&buf, f)
+					sent = f.seq
+					if buf.Len() > 64<<10 {
+						return flush()
+					}
+					return nil
+				})
+				if err != nil {
+					h.log.WarnContext(ctx, "replay failed", "err", err)
+					h.reset(&buf)
+					_ = flush()
+					return
+				}
+				cursor = floor
+				continue
+			case posAhead:
+				// Rendered on a node (or at a moment) further ahead. Wait for this node
+				// to catch up; reset if it never does.
+				wctx, cancel := context.WithTimeout(ctx, AheadTimeout)
+				err := h.proj.WaitFor(wctx, cursor)
+				cancel()
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					h.reset(&buf)
+					_ = flush()
+					return
+				}
+				if !h.waitHead(ctx, cursor, draining) {
+					return
+				}
+				continue
+			}
+
+			for _, f := range frames {
+				s.encode(&buf, f)
+				sent = f.seq
+				if buf.Len() > 64<<10 {
+					if flush() != nil {
+						return
+					}
+				}
+			}
+			cursor = next
+			if flush() != nil {
+				return
+			}
+
+			select {
+			case <-changed:
+			case <-tick.C:
+				// An id-only message advances the client's Last-Event-ID past events
+				// it didn't need, so a reconnect doesn't rescan them.
+				if sent != cursor {
+					buf.WriteString("id: " + strconv.FormatUint(cursor, 10) + "\n\n")
+					sent = cursor
+				} else {
+					buf.WriteString(": ping\n\n")
+				}
+				if flush() != nil {
+					return
+				}
+			case <-draining:
+				return // the client reconnects (to another node, or to us after restart)
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+}
+
+func (h *Hub) reset(buf *bytes.Buffer) {
+	buf.WriteString("event: stream.reset\ndata: {}\n\n")
+}
+
+// bounds returns (init, floor, head, changed).
+func (h *Hub) bounds() (bool, uint64, uint64, <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.init {
+		seq := h.proj.Seq()
+		return false, seq, seq, h.changed
+	}
+	return true, h.floor, h.head, h.changed
+}
+
+// waitHead blocks until the hub has ingested seq (the projector already has).
+func (h *Hub) waitHead(ctx context.Context, seq uint64, draining <-chan struct{}) bool {
+	for {
+		_, _, head, changed := h.bounds()
+		if head >= seq {
+			return true
+		}
+		select {
+		case <-changed:
+		case <-time.After(time.Second):
+			// Cursor was settled before the hub saw any batch: re-evaluate.
+		case <-draining:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func startCursor(r *http.Request, h *Hub) (uint64, error) {
+	if v := r.Header.Get("Last-Event-ID"); v != "" {
+		return strconv.ParseUint(v, 10, 64)
+	}
+	if v := r.URL.Query().Get("after"); v != "" {
+		return strconv.ParseUint(v, 10, 64)
+	}
+	// "Now" is what this node's database reflects, which may be slightly ahead of
+	// what the hub has rendered. The loop waits for the hub to catch up.
+	return h.proj.Seq(), nil
+}

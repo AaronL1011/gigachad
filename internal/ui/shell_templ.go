@@ -53,7 +53,7 @@ func Shell(title string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\" alt=\"\" width=\"22\" height=\"22\"> bootstrap</a> <connection-status>Online</connection-status></div></header><main class=\"shell-main center\" id=\"main\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\" alt=\"\" width=\"22\" height=\"22\"> bootstrap</a> <connection-status>Online</connection-status></div></header><main class=\"shell-main center\" id=\"main\"><output id=\"flash\" class=\"flash-outlet\" aria-live=\"polite\"></output>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

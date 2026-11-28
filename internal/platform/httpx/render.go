@@ -28,3 +28,9 @@ func Render(w http.ResponseWriter, r *http.Request, status int, c templ.Componen
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
+
+// Error answers an unexpected failure with a logged, generic 500.
+func Error(w http.ResponseWriter, r *http.Request, err error) {
+	slog.ErrorContext(r.Context(), "request failed", "err", err, "req", RequestID(r.Context()), "path", r.URL.Path)
+	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+}

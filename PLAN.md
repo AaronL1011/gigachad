@@ -4,8 +4,13 @@ A hyper-minimal, performant, scalable web stack template. Go on the server, hype
 vanilla web components where interaction quality demands it, and **every message in the system is a
 well-known, versioned Go struct**.
 
-Showcase app: **an agentic, multi-user task manager** — natural language drives a typed action catalog that
-manages tasks and composes the user's dashboard from a fixed set of views.
+**The template is the product.** It ships *mechanisms* (typed catalog, event log, projections, streaming,
+offline sync, identity, tenancy, agent runtime, batteries), not product features. The only domain code it
+contains is one small, deletable `example` module. That module is living documentation, and it's also the
+fixture the framework's own end-to-end tests run against.
+
+Apps are *generated* from the template (`gonew`, which rewrites the module path) and own their copy. The first
+one, an agentic multi-user task manager, is a **separate project** that also proves out the template.
 
 ---
 
@@ -22,6 +27,8 @@ manages tasks and composes the user's dashboard from a fixed set of views.
    generated from Go. Hand-written copies are a bug.
 5. **Every module can be removed.** Each battery is one package plus one line in `main.go`.
 6. **Budgets are enforced, not hoped for.** Payload, binary size, cold start and latency are checked in `make check`.
+7. **Generic first.** If a feature only makes sense for one kind of app, it belongs in that app, not here. The
+   template answers "how", never "what".
 
 ---
 
@@ -96,56 +103,83 @@ Single-node mode is the same code: embedded NATS with a file store in `./data`, 
 ### 3.2 The catalog (strongly-typed everything)
 
 ```go
-// internal/app/tasks/catalog.go
-type CreateTask struct {
-    WorkspaceID uuid.UUID `json:"workspace_id"`
-    Title       string    `json:"title"       jsonschema:"description=Short task title,maxLength=200"`
-    Due         *Date     `json:"due,omitempty"`
-    Status      Status    `json:"status,omitempty" jsonschema:"enum=todo,enum=doing,enum=done"`
+// internal/app/example/catalog.go
+type CreateNote struct {
+    NoteID id.ID  `json:"note_id" doc:"Client-generated UUIDv7"`
+    Title  string `json:"title"   doc:"Short title, at most 200 characters"`
 }
-func (a CreateTask) Validate() error { ... } // explicit; no reflection-magic validator
+func (a CreateNote) Validate() error { ... }   // explicit; no reflection-magic validator
 
-type TaskCreated struct { TaskID uuid.UUID; Title string; Rank Rank; ... }
+type NoteCreated struct {
+    NoteID id.ID  `json:"note_id"`
+    Title  string `json:"title"`
+}
 
-func Register(c *catalog.Catalog) {
-    catalog.Action[CreateTask](c, "tasks.create.v1",
-        catalog.Doc("Create a task in a workspace"),
-        catalog.Policy(auth.Member),        // authorization lives beside the action
-        catalog.AgentTool(),                // exposed to the LLM as a tool
-        catalog.Handle(handleCreate))
-    catalog.Event[TaskCreated](c, "tasks.created.v1")
+func Register(k *kernel.Kernel) error {
+    catalog.DefineAction(k.Catalog, "notes.create.v1", createNote, catalog.Doc("Create a note"))
+    catalog.DefineEvent[NoteCreated](k.Catalog, "notes.created.v1")
+    projection.On(k.Projector, applyNoteCreated)
+    stream.On(k.Stream, "notes", renderNoteCreated)
+    ...
+}
+
+func createNote(ctx context.Context, c *catalog.Cmd, a CreateNote) error {
+    c.ExpectNew(a.NoteID)                        // optimistic concurrency: aggregate must not exist
+    c.Emit(a.NoteID, NoteCreated{a.NoteID, a.Title})
+    return nil
 }
 ```
 
-- **Names are versioned** (`domain.verb.vN`), and the name maps directly to a NATS subject:
-  `ws.<workspace>.tasks.created.v1`.
-- **Envelope** (`internal/platform/catalog/envelope.go`): `ID, Name, Workspace, Actor, HLC, CausationID,
-  CorrelationID, IdempotencyKey, TraceParent, Data`.
-- **Handlers are pure deciders**, `func(ctx, State, Action) ([]Event, error)`, so tests read as given/when/then
-  with no I/O.
-- **One tag set.** `json` tags drive JSON, form decoding (htmx posts forms) and JSON Schema. There are no
-  parallel `form:` tags.
-- **Codegen (`make gen`):**
-  - `web/gen/catalog.ts`: TS types for every action and event, plus a discriminated union of wire events and
-    typed `dispatch(name, payload)` / `on(name, handler)` helpers.
-  - `internal/gen/schemas.json`: JSON Schemas, which are the agent's tool definitions.
-  - `internal/gen/subjects.go`: subject constants.
-  - i18n keys, typed in both Go and TS.
+- **Names are versioned** (`domain.verb.vN`). Actions are imperative (`notes.create.v1`) and events are past
+  tense (`notes.created.v1`).
+- **Handlers** take `(ctx, *Cmd, Action)`. They read state from projections (each row carries `version`, the
+  aggregate's last log sequence), declare expectations (`Expect(agg, version)` / `ExpectNew(agg)`) and `Emit`
+  events. A handler is a plain function, so testing it means building a `Cmd` and asserting on what it emitted.
+- **Commit:** a single event is one JetStream publish. Several events go in one **atomic batch** (NATS ≥ 2.12),
+  so all of them land or none do. The concurrency check rides on the first event of each aggregate using
+  `Nats-Expected-Last-Subject-Sequence` with a wildcard `…-Subject` (NATS ≥ 2.11). Conflicts are retried by
+  re-running the handler after the local projection catches up.
+- **Subjects:** `evt.<tenant>.<aggregate-id>.<event-name>`. One stream, `EVENTS`, holds `evt.>`. Each event has
+  `Nats-Msg-Id = <action-id>:<n>`, so retried actions are deduplicated by the server.
+- **Envelope** (`catalog.Envelope`): `Seq, ID, Name, Tenant, Aggregate, Actor, Action (causation), Correlation,
+  Time, Data`. It's stored as NATS headers plus a JSON body.
+- **One tag set.** `json` tags drive JSON, form decoding (htmx posts forms) and schema generation. `doc` tags feed
+  schema descriptions. Named string types that implement `Values() []string` become enums.
+- **Codegen.** `bin/app gen` makes the app binary describe its own catalog, so `cmd/app` stays the only
+  composition root. `make gen` runs it and writes:
+  - `web/gen/catalog.ts`: TS types for every action and event, a discriminated union of wire events, and typed
+    `send(name, payload)` / `on(name, handler)` helpers.
+  - `web/gen/schema.json`: JSON Schema for every action. These become the agent's tool definitions (M5).
 
-### 3.3 Wire protocol
+### 3.3 Projections, streaming and the wire protocol
 
+- **Projector** (one per node). An ordered JetStream consumer on `evt.>` starts from the checkpoint stored in
+  SQLite. It applies events to read models in batched transactions and advances the checkpoint *in the same
+  transaction*, so each event takes effect exactly once. `WaitFor(seq)` gives read-your-writes.
+- **Stream hub.** After each commit, the projector hands events to an in-process hub. Every SSE connection on
+  the node is fed from that hub, so there's no per-connection JetStream consumer and fan-out is in-memory. A ring
+  buffer of recent events serves reconnects. A client behind the ring is replayed from the log. Only one more than
+  10k events behind (or ahead of a node that never catches up) gets `event: stream.reset` and reloads.
 - **Client → server:** `POST /a/{name}`.
-  - Body: `application/x-www-form-urlencoded` (htmx) or `application/json` (components, outbox).
-  - Headers: `Idempotency-Key` (client UUIDv7) and `X-HLC`.
-  - Response: an HTML fragment (htmx) or `{"ok":true,"seq":123}` (JSON). Duplicates return the stored result.
-- **Server → client:** `GET /stream`, opened with `hx-sse:connect`, one per tab.
-  - Unnamed `data:` messages carry **HTML** (`<hx-partial hx-target=…>` / `hx-swap-oob`) and are swapped by
-    htmx, which morphs them in.
-  - Named messages (`event: tasks.updated.v1`) carry **typed JSON**. htmx dispatches them as DOM events, and web
-    components consume them through generated types.
-  - `id:` is the JetStream sequence. On reconnect, htmx sends `Last-Event-ID` and the server replays from the log.
-    The client dedupes by sequence.
-  - Heartbeats and `retry:` hints; `pauseOnBackground` stays on (it saves battery and connections).
+  - Body: a form (htmx or plain HTML) or JSON (components, outbox). The same struct decodes from both.
+  - `Idempotency-Key` header: the action ID. The client lib sets it per htmx request. Plain forms carry a
+    server-rendered `_key` field, so a double submit is harmless.
+  - Response by caller:
+    - **plain form, no JS:** `303` back to the page (progressive enhancement).
+    - **htmx:** `200` with an empty body. That clears the `#flash` error outlet, and the stream delivers the
+      change to *every* tab, including this one.
+    - **JSON:** `{"action_id","seq","duplicate"}`.
+  - Every response waits (≤ 2 s) until this node's projections include the write (read-your-writes).
+  - Errors are typed: validation `422` with field errors, `403`, `404`, conflict `409`. htmx gets an error
+    fragment and JSON gets `{"error":{…}}`.
+- **Server → client:** `GET /stream?ch=<channel>…&after=<seq>`, opened with `hx-sse:connect`, one per tab.
+  - A page renders at projection sequence *S* and connects with `after=S`, so nothing falls between render and
+    connect. After that, `Last-Event-ID` takes over.
+  - **Channels** are registered by modules. A channel renders events into HTML partials (`<hx-partial>` /
+    `hx-swap-oob`), which htmx morphs into the page. With `json=1`, events are also sent as named messages
+    (`event: notes.created.v1`) carrying the typed envelope, for web components.
+  - `id:` is the log sequence. There are heartbeats and `retry:` hints, and the stream ends cleanly on
+    `Kernel.Draining()`.
 - Long-running request streams (agent replies) use htmx's SSE-on-POST: tokens are appended with `beforeend`, and
   `hx:release` frees the UI early.
 
@@ -154,43 +188,44 @@ func Register(c *catalog.Catalog) {
 | Layer   | Behaviour |
 |---------|-----------|
 | SW      | Precache hashed static assets and the app shell. HTML navigations are network-first with a cached fallback. Background Sync where supported; otherwise replay on `online`, `visibilitychange` and SW start. |
-| Store   | IndexedDB: `snapshot` (the workspace's tasks), `outbox` (pending actions), `meta` (last seq, HLC). |
+| Store   | IndexedDB: `snapshot` (synced collections), `outbox` (pending actions), `meta` (last seq, HLC). |
 | Writes  | A component applies the action optimistically to the store, queues it in the outbox, then sends it. On ack, the entry is dropped. On a 4xx, the change is rolled back and a toast is shown. |
-| Conflicts | **Per-field last-writer-wins by HLC.** Each task field carries its HLC server-side. Deletes are tombstones. Order uses **fractional indexing** (rank strings), so concurrent reorders never collide. |
+| Conflicts | **Per-field last-writer-wins by HLC.** Each synced field carries its HLC server-side. Deletes are tombstones. Order uses **fractional indexing** (rank strings), so concurrent reorders never collide. |
 | Reconcile | Authoritative events from the stream overwrite local state when their HLC is greater than or equal to the local one. Pending outbox entries are re-applied on top (rebase). |
-| Scope   | Board, list, task detail, quick-add, edit, complete and reorder all work offline. Agent, settings and invites show as offline/disabled. Other pages are read-only from cache. |
+| Scope   | Generic and opt-in. A module declares a *synced collection* (which projection, which fields, which actions may run offline), and the engine handles the rest. Everything else is read-only from cache when offline. |
 
 HLC and rank logic exist in both Go and TS, and **shared golden test vectors** keep the two in lockstep.
 
-### 3.5 The agent
+### 3.5 The agent runtime (generic)
 
 - `llm.Provider` interface: `Stream(ctx, Request) iter.Seq2[Chunk, error]`. Chunks are text deltas,
   tool calls and usage.
 - Adapters live in separate packages using raw `net/http` (no SDKs): `openai` (any OpenAI-compatible endpoint;
   default base URL OpenRouter, so any model is one env var away) and `fake` (scripted, for deterministic tests).
-- **The tools are the catalog.** Every action marked `AgentTool()` becomes a tool with a generated schema. The
-  agent acts *as the user*, so the same policies and validation apply and the agent can never do more than the
-  user could.
-- **Dashboard composition:** a fixed catalog of typed `ViewSpec`s (`Kanban`, `List`, `Today`, `Timeline`, `Focus`,
-  `Stats`), each with a typed `Filter`, `GroupBy`, `Sort` and `Size`. The agent calls `dashboard.compose.v1` with
-  `[]Panel`. The server renders it with templ and every open tab morphs to the new layout.
+- **The tools are the catalog.** Every action marked `catalog.AgentTool()` becomes a tool with a generated
+  schema. The agent acts *as the user*, so the same policies and validation apply and the agent can never do more
+  than the user could.
+- **Agent-composable UI.** Modules register typed *view specs* (a name, a parameter struct and a templ renderer).
+  The agent composes layouts from them through a generic `views.compose.v1` action, and the server renders
+  them. Which views exist is up to the app.
 - **Runs are durable jobs** on JetStream: they survive node loss and are resumable. Token deltas are published on
-  core NATS (ephemeral) to `agent.<run>.delta` and streamed to the tab.
-- **Autonomy:** two modes.
-  - *On request:* the agent acts on user prompts. Destructive actions (delete, bulk move, reassign) come back as
-    a *proposal* the user confirms. Proposals are a typed action too.
-  - *Background suggestions:* scheduled jobs (e.g. a daily plan, stale-task triage, overdue nudges) run the
-    agent with **proposal-only** permissions. Results appear as a suggestions panel/notification and are never
-    applied without a click.
+  core NATS (ephemeral) and streamed to the tab.
+- **Autonomy policy** is declared per action:
+  - `direct`: the agent may run it.
+  - `confirm`: it comes back as a typed *proposal* that the user accepts.
+  - `never`: not exposed to the agent.
+  - **Scheduled agents** (cron jobs) run with proposal-only rights.
 - An eval harness (`make eval`) replays recorded transcripts through the `fake` provider, plus an optional
   live-model run.
 
-### 3.6 Multi-user
+### 3.6 Identity and tenancy (generic)
 
-- Users, workspaces, memberships, roles (`owner`, `admin`, `member`, `viewer`), and email invites.
+- Users, tenants, memberships, roles (`owner`, `admin`, `member`, `viewer`; apps can extend them), and email
+  invites.
 - Policies are declared on each action, so authorization is visible beside the action it guards.
-- Live presence (who is viewing a workspace) uses NATS KV with a TTL. It's cheap and shows off streaming.
-- The stream filters subjects to workspaces the session is a member of. Membership changes reconfigure live streams.
+- Every subject and query is tenant-scoped. A stream only receives its session's tenant. Membership changes
+  reconfigure live streams.
+- Presence (who is here) uses NATS KV with a TTL.
 
 ---
 
@@ -202,7 +237,7 @@ func main() {
     app.Run(
         telemetry.Module(), ratelimit.Module(), auth.Module(), email.Module(),
         jobs.Module(), uploads.Module(), i18n.Module(), agent.Module(),
-        workspaces.Module(), tasks.Module(), dashboard.Module(),
+        tenancy.Module(), example.Module(),
     )
 }
 ```
@@ -219,6 +254,7 @@ bus, db, jobs, config and logger.
 | i18n       | `messages/*.json` turned into typed keys (Go + TS); Accept-Language negotiation; plurals via x/text |
 | ratelimit  | Token bucket per IP/user/action; local by default, NATS-KV-backed in cluster mode |
 | telemetry  | OTel traces/metrics; OTLP exporter when configured; one trace spans **click → action → event → SSE** |
+| tenancy    | §3.6 |
 | agent      | §3.5 |
 
 ---
@@ -234,25 +270,23 @@ bootstrap-template/
 │   ├── dev/                     # development loop (watch, rebuild, restart)
 │   ├── webbuild/                # esbuild Go API → web/dist
 │   ├── budget/                  # budget enforcement against a real binary
-│   ├── gen/                     # codegen: catalog → TS, JSON Schema, subjects, i18n
 │   └── loadgen/                 # SSE fan-out + action throughput generator
 ├── internal/
 │   ├── platform/                # the kernel: small, stable, boring
-│   │   ├── kernel/  httpx/  sse/  bus/  db/  catalog/  assets/  hlc/  rank/  config/
-│   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry agent llm/…
-│   ├── app/                     # domain features, one folder each
-│   │   ├── workspaces/
-│   │   ├── tasks/               # catalog.go handle.go project.go render.go queries.sql views.templ *_test.go
-│   │   └── dashboard/           # ViewSpec catalog + panel renderers
-│   └── gen/                     # generated Go (committed)
+│   │   ├── kernel/ httpx/ assets/ config/ devreload/
+│   │   ├── catalog/ bus/ db/ projection/ stream/ action/ id/ codegen/ hlc/ rank/
+│   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry tenancy agent llm/…
+│   ├── app/                     # feature modules, one folder each
+│   │   ├── home/
+│   │   └── example/             # deletable reference module: catalog.go handle.go project.go stream.go
+│   │                            #   migrations/*.sql views.templ *_test.go
 ├── web/
 │   ├── styles/                  # tokens.css base.css layout.css components.css (layers, no build)
-│   ├── components/              # <task-board> <quick-add> <command-palette> <toast-stack> … (TS)
-│   ├── lib/                     # store.ts outbox.ts stream.ts hlc.ts rank.ts
+│   ├── components/              # generic UI primitives: <toast-stack> <command-palette> <sortable-list> … (TS)
+│   ├── lib/                     # element.ts events.ts store.ts outbox.ts hlc.ts rank.ts
 │   ├── sw/sw.ts
 │   ├── gen/                     # generated TS (committed)
 │   └── vendor/htmx.min.js       # vendored + hash-pinned
-├── db/migrations/               # embedded SQL, migrated via PRAGMA user_version (no migration lib)
 ├── e2e/                         # go-rod: multi-tab sync, offline, cross-node, passkeys (virtual authenticator)
 └── docs/                        # ARCHITECTURE.md, ADDING-A-FEATURE.md, decisions/ (ADRs)
 ```
@@ -267,7 +301,8 @@ Assets come from `embed.FS` with content-hashed URLs computed at startup, served
 | Target          | Does |
 |-----------------|------|
 | `make dev`      | `templ generate --watch` with proxy reload, in-process esbuild watch, auto-restart; dev mailbox and dev LLM (`fake`) by default |
-| `make gen`      | templ, sqlc, catalog codegen (TS/JSON Schema/subjects/i18n) |
+| `make gen`      | templ + catalog codegen (`bin/app gen` → TS types, JSON Schema) |
+| `make new`      | scaffold a module: `make new name=billing` (M3) |
 | `make check`    | gofmt/templ fmt check, golangci-lint, `tsc --noEmit` (TS 7), Biome, govulncheck, **budgets** |
 | `make test`     | `go test -race ./...` (+ HLC/rank golden vectors in TS) |
 | `make e2e`      | go-rod suite, including offline, multi-tab and cross-node scenarios |
@@ -300,14 +335,17 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | # | Milestone | Demo |
 |---|-----------|------|
 | M0 ✅ | **Skeleton:** Makefile, tool pins, kernel, config, slog, assets pipeline, dev reload, CSS tokens and layout, budgets in CI | Styled hello page, live reload, budget report |
-| M1 | **Catalog + bus:** envelope, catalog, embedded JetStream, SQLite + projector, action ingress, `/stream` with replay, codegen | Two tabs: create a task in one, it morphs into the other; kill the network and resume from `Last-Event-ID` |
-| M2 | **Identity:** passkeys, magic link, sessions, email + dev mailbox, workspaces, roles, invites, CSRF, rate limits | Sign up with a passkey, invite a second user, both see a shared workspace |
-| M3 | **Tasks domain:** tasks, labels, due dates, fractional ordering, ViewSpec panels, `<task-board>` drag-and-drop, `<command-palette>`, View Transitions | A dashboard that feels native |
-| M4 | **Offline:** SW, IndexedDB store, outbox, HLC LWW, rebase, offline e2e tests | Go offline, edit and reorder, reconnect: it converges, including concurrent edits across two users |
-| M5 | **Agent:** llm interface, OpenAI-compatible adapter, catalog-to-tools, durable runs, token streaming, `dashboard.compose`, proposals, scheduled suggestions | "Plan my week around the launch, show me a focus view" |
-| M6 | **Remaining batteries:** jobs and cron, uploads (task attachments), i18n, end-to-end OTel traces | A trace waterfall from click to SSE |
+| M1 ✅ | **Core:** ids, catalog + codegen, embedded JetStream, SQLite + per-module migrations, projector (checkpointed, `WaitFor`), action ingress (form/JSON, idempotency, atomic multi-event commit, OCC retry, typed errors, no-JS fallback), stream hub (channels, ring replay, reset), TS event runtime, `example` module | Two tabs: an edit in one morphs into the other; drop the network and it resumes from `Last-Event-ID`; works with JS disabled |
+| M2 | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
+| M3 | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
+| M4 | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
+| M5 | **Agent runtime:** llm interface, OpenAI-compatible adapter, catalog→tools, autonomy policies, proposals, durable runs, token streaming, agent-composable views, scheduled agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
+| M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces | A trace waterfall from click to SSE |
 | M7 | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
-| M8 | **Docs and polish:** README, ARCHITECTURE, "add a feature in 10 minutes" guide, ADRs | — |
+| M8 | **Docs and generation:** README, ARCHITECTURE, guides, ADRs, `gonew` flow | `gonew` produces a fresh app that passes `make ci` |
+
+**After the template:** the agentic task manager is built as its own repository, generated from the template.
+Anything it needs that turns out to be generic is pushed back upstream.
 
 ---
 
@@ -322,8 +360,13 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | D5 | Node only for `make check` (TypeScript 7 `tsc` and Biome). Never needed to build or run. |
 | D6 | MIT licence. GitHub Actions CI from M0. |
 | D7 | Evergreen browsers; View Transitions, Speculation Rules and Background Sync are progressive enhancements. |
+| D8 | The template is the product. Demo and product apps are separate repos generated with `gonew`. The template carries only a deletable `example` module. |
+| D9 | Handlers read projections and use optimistic concurrency on per-aggregate log sequences. Multi-event actions commit as atomic JetStream batches. |
+| D10 | SSE fan-out is fed by the local projector through an in-process hub with a replay ring. There are no per-connection JetStream consumers. |
+| D11 | Rendered stream partials are per channel, not per viewer. Per-viewer differences (e.g. "you") are handled by CSS or by components reading the JSON envelope. |
+| D12 | htmx View Transitions are opt-in per swap, never global. |
 
-## 10. Implementation notes (from M0)
+## 10. Implementation notes
 
 - **Navigation** uses native MPA navigations with cross-document View Transitions and Speculation Rules
   prefetch (sent as a `Speculation-Rules` header, which is CSP-clean). `hx-boost` is deliberately not used.
@@ -337,3 +380,37 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 - **Shutdown**: `Kernel.Draining()` closes first, so long-lived streams end while in-flight requests finish.
 - **Budget tool** primes the binary once before timing cold start. macOS scans new executables on their first
   launch (~180 ms), and that cost belongs to the OS, not the app.
+
+### From M1
+
+- **Catalog API:** `catalog.DefineAction(c, name, handler, catalog.Doc(…))` and `catalog.DefineEvent[E](c, name)`.
+  `catalog.Event[E]` is the typed event that projections and renderers receive. Names are `domain.verb.vN`.
+  Unknown JSON fields are rejected. Unknown form fields are rejected too, except `_`-prefixed transport fields
+  (`_key`, `_next`).
+- **Event log:** a stream `EVENTS` on `evt.<tenant>.<aggregate>.<event>` with `AllowAtomicPublish`, `DenyDelete`,
+  `DenyPurge` and a 10-minute duplicate window. Multi-event actions go as one ADR-50 atomic batch (raw headers,
+  since nats.go has no batch API yet). An aggregate's expectation must ride on its *first* message in a batch,
+  because the server rejects checks on subjects already staged in the same batch. The check uses the wildcard
+  `Nats-Expected-Last-Subject-Sequence-Subject: evt.<t>.<agg>.>`. A duplicate inside a batch is an *error*
+  (10201), not a silent ack, so idempotency also relies on the projector's `_actions` table.
+- **Projector:** an ordered consumer from checkpoint+1. It batches using `NumPending` (≤ 512 per transaction). The
+  checkpoint, `_actions` and read models commit together. A failing handler blocks with backoff and never skips.
+  `/readyz` waits for catch-up to the head seen at boot.
+- **SQLite:** one writer connection (`_txlock=immediate`) and a `query_only` reader pool. Migrations are
+  per module (`_migrations(module, version)`), not `PRAGMA user_version`, because modules are independent.
+- **Stream hub:** renders once per event per channel, outside the projector goroutine. Frames are pre-encoded as
+  SSE `data:` lines. A connection without a cursor starts at the *projector's* position, not the hub's, which
+  can lag slightly (the race detector caught this). Id-only heartbeat messages advance `Last-Event-ID` past
+  events the client didn't subscribe to.
+- **htmx facts that shaped the design:**
+  - htmx 4 core processes no `HX-*` response headers and swaps 4xx responses by default. So errors are
+    fragments, and per-status behaviour uses `hx-status:NNN`.
+  - SSE reconnects reuse the original URL plus `Last-Event-ID`, so `?after=` only matters on first connect.
+  - `pauseOnBackground` closes background tabs' streams, and replay makes resuming exact. This is kept: it frees
+    server connections.
+- **View Transitions are opt-in per swap** (`transitions:false` globally). A running transition sends clicks to
+  its overlay, and streamed updates from other users must never swallow a click.
+- **Conflicts:** the dispatcher retries up to 10 times with jittered backoff, re-running the handler after the
+  local projection reaches the log head. Eight concurrent writers on one aggregate converge.
+- **Watchdogs:** Go binaries can catch `SIGALRM` (go-rod does). Browser probes need a `kill -9` watchdog, not
+  only `perl alarm`.

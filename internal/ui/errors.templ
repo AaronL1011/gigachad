@@ -1,0 +1,29 @@
+package ui
+
+import "github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
+
+// ActionError is the fragment htmx swaps into a form's hx-target when an action fails.
+templ ActionError(e *catalog.Error) {
+	<div class="alert" role="alert" data-code={ string(e.Code) }>
+		<p>{ e.Message }</p>
+		if len(e.Fields) > 0 {
+			<ul>
+				for _, f := range sortedFields(e.Fields) {
+					<li data-field={ f.Name }><strong>{ f.Name }</strong> { f.Msg }</li>
+				}
+			</ul>
+		}
+	</div>
+}
+
+// ActionErrorPage is the no-JavaScript fallback for a failed form post.
+templ ActionErrorPage(e *catalog.Error, back string) {
+	@Shell("Something needs fixing") {
+		<section class="stack prose">
+			<p class="eyebrow">{ string(e.Code) }</p>
+			<h1>That didn’t work.</h1>
+			@ActionError(e)
+			<p><a class="btn" href={ templ.SafeURL(back) }>Go back</a></p>
+		</section>
+	}
+}

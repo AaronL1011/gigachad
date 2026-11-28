@@ -1,0 +1,41 @@
+package ui
+
+import (
+	"net/url"
+	"strconv"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+)
+
+// ActionForm posts to an action. It works three ways from the same markup:
+//   - Without JavaScript, it's a plain form post, then a 303 back with a fresh page.
+//   - With htmx, it's an in-place post: errors land in #flash and the change arrives
+//     on the stream, in this tab and every other one.
+//   - It's idempotent: _key (and the Idempotency-Key header that htmx requests get)
+//     makes double submits harmless.
+//
+// Add data-reset to clear the form after success.
+templ ActionForm(action string, attrs templ.Attributes) {
+	<form
+		method="post"
+		action={ templ.SafeURL("/a/" + action) }
+		hx-post={ "/a/" + action }
+		hx-target="#flash"
+		hx-swap="innerHTML"
+		{ attrs... }
+	>
+		<input type="hidden" name="_key" value={ id.New().String() }/>
+		{ children... }
+	</form>
+}
+
+// Stream subscribes the page to channels, starting right after the snapshot the page
+// was rendered from (cursor), so no change is missed or applied twice.
+templ Stream(cursor uint64, channels ...string) {
+	<div hidden class="stream" hx-sse:connect={ streamURL(cursor, channels) } hx-swap="none"></div>
+}
+
+func streamURL(cursor uint64, channels []string) string {
+	q := url.Values{"ch": channels, "after": {strconv.FormatUint(cursor, 10)}}
+	return "/stream?" + q.Encode()
+}

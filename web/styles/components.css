@@ -123,10 +123,46 @@ connection-status {
     box-shadow: 0 0 0 3px color-mix(in oklch, var(--success) 22%, transparent);
     transition: background-color var(--dur-2) var(--ease-out);
   }
-  &[data-state="offline"]::before {
+  &[data-state="offline"]::before, &[data-state="connecting"]::before {
     background: var(--warning);
     box-shadow: 0 0 0 3px color-mix(in oklch, var(--warning) 22%, transparent);
   }
+  &[data-state="connecting"]::before { animation: pulse 1.2s var(--ease-out) infinite; }
+}
+
+.input.bare {
+  inline-size: 100%;
+  border-color: transparent;
+  background: transparent;
+  &:hover { border-color: var(--border); }
+}
+
+/* Action errors land in #flash (see ui.ActionForm); an empty outlet takes no space. */
+.flash-outlet { display: block; margin-block-end: var(--space-s); &:empty { display: none; } }
+
+.alert {
+  padding: var(--space-xs) var(--space-s);
+  border: 1px solid color-mix(in oklch, var(--danger) 45%, transparent);
+  border-radius: var(--radius-m);
+  background: color-mix(in oklch, var(--danger) 10%, var(--surface-1));
+  color: var(--text-1);
+  font-size: var(--step--1);
+  animation: pop var(--dur-3) var(--ease-spring);
+  & ul { margin: var(--space-3xs) 0 0; padding-inline-start: 1.2em; }
+}
+
+/* Example module */
+.notes { margin: 0; padding: 0; list-style: none; }
+.note {
+  padding: var(--space-2xs) var(--space-xs);
+  flex-wrap: nowrap;
+  &[data-done] .input.bare { color: var(--text-2); text-decoration: line-through; }
+  & .check { inline-size: 2.5rem; padding: 0; }
+}
+.notes:has(> li) + .notes-empty { display: none; }
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
 }
 
 @keyframes pop {
