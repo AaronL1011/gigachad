@@ -1,0 +1,118 @@
+package assets
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"testing"
+	"testing/fstest"
+)
+
+func testFS() fstest.MapFS {
+	return fstest.MapFS{
+		"app.css":          {Data: []byte("body{}")},
+		"app.css.br":       {Data: []byte("BR")},
+		"app.css.gz":       {Data: []byte("GZ")},
+		"app.js":           {Data: []byte("export{}")},
+		"speculation.json": {Data: []byte("{}")},
+		"root/robots.txt":  {Data: []byte("User-agent: *")},
+		".keep":            {Data: nil},
+	}
+}
+
+func get(t *testing.T, a *Assets, url, accept string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, url, nil)
+	if accept != "" {
+		req.Header.Set("Accept-Encoding", accept)
+	}
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHashedURLsAndImmutableCaching(t *testing.T) {
+	a, err := New(testFS(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := a.URL("app.css")
+	if !regexp.MustCompile(`^/static/app\.[0-9a-f]{10}\.css$`).MatchString(u) {
+		t.Fatalf("unexpected URL %q", u)
+	}
+	rec := get(t, a, u, "")
+	if rec.Code != 200 || rec.Body.String() != "body{}" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Fatalf("cache-control %q", cc)
+	}
+	if a.Has(".keep") {
+		t.Fatal("dotfiles must not be indexed")
+	}
+}
+
+func TestEncodingNegotiation(t *testing.T) {
+	a, _ := New(testFS(), false)
+	u := a.URL("app.css")
+	cases := []struct{ accept, enc, body string }{
+		{"br, gzip", "br", "BR"},
+		{"gzip", "gzip", "GZ"},
+		{"br;q=0, gzip", "gzip", "GZ"},
+		{"identity", "", "body{}"},
+	}
+	for _, c := range cases {
+		rec := get(t, a, u, c.accept)
+		if got := rec.Header().Get("Content-Encoding"); got != c.enc || rec.Body.String() != c.body {
+			t.Errorf("Accept-Encoding %q: got enc=%q body=%q", c.accept, got, rec.Body)
+		}
+	}
+}
+
+func TestRootFilesAndContentTypes(t *testing.T) {
+	a, _ := New(testFS(), false)
+	if u := a.URL("root/robots.txt"); u != "/robots.txt" {
+		t.Fatalf("root file URL %q", u)
+	}
+	rec := get(t, a, "/robots.txt", "")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "public, max-age=3600, must-revalidate" {
+		t.Fatalf("root file: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if ct := get(t, a, a.URL("speculation.json"), "").Header().Get("Content-Type"); ct != "application/speculationrules+json" {
+		t.Fatalf("speculation content-type %q", ct)
+	}
+	if ct := get(t, a, a.URL("app.js"), "").Header().Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+		t.Fatalf("js content-type %q", ct)
+	}
+}
+
+func TestUnknownAndConditional(t *testing.T) {
+	a, _ := New(testFS(), false)
+	if rec := get(t, a, "/static/app.0000000000.css", ""); rec.Code != 404 {
+		t.Fatalf("stale hash should 404, got %d", rec.Code)
+	}
+	u := a.URL("app.js")
+	req := httptest.NewRequest(http.MethodGet, u, nil)
+	req.Header.Set("If-None-Match", get(t, a, u, "").Header().Get("ETag"))
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("want 304, got %d", rec.Code)
+	}
+}
+
+func TestDevModeReload(t *testing.T) {
+	fsys := testFS()
+	a, _ := New(fsys, true)
+	before := a.URL("app.css")
+	fsys["app.css"] = &fstest.MapFile{Data: []byte("body{color:red}")}
+	if err := a.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if a.URL("app.css") == before {
+		t.Fatal("hash should change after reload")
+	}
+	if cc := get(t, a, a.URL("app.css"), "").Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("dev cache-control %q", cc)
+	}
+}

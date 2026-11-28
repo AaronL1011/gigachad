@@ -1,0 +1,100 @@
+# bootstrap-template: the whole developer workflow.
+# Go tools are pinned in go.mod (templ) and tools/go.mod (lint, vuln) and run via `go tool`.
+# Node is used only by `make check` (TypeScript 7 type-checking and Biome), never to build or run.
+
+.DEFAULT_GOAL := help
+SHELL := /bin/bash
+.SHELLFLAGS := -euo pipefail -c
+MAKEFLAGS += --no-print-directory
+
+GO     ?= go
+TOOLS  := $(GO) tool -modfile=tools/go.mod
+BIN    := bin/app
+NODE_BIN := node_modules/.bin
+
+export CGO_ENABLED ?= 0
+
+## —— Develop ———————————————————————————————————————————————
+.PHONY: dev
+dev: ## Run with live reload (Go restarts, CSS hot-swaps, page reloads)
+	@$(GO) run ./cmd/dev
+
+.PHONY: gen
+gen: ## Generate code (templ)
+	@$(GO) tool templ generate -log-level error
+
+.PHONY: web
+web: ## Build production web assets into web/dist
+	@$(GO) run ./cmd/webbuild
+
+.PHONY: fmt
+fmt: node_modules ## Format Go, templ and TS
+	@gofmt -w -s $$(git ls-files '*.go' | grep -v '_templ.go$$')
+	@$(GO) tool templ fmt -log-level error internal
+	@$(NODE_BIN)/biome format --write web >/dev/null
+
+## —— Verify ————————————————————————————————————————————————
+.PHONY: check
+check: gen node_modules ## Formatting, lint, types, vulnerabilities
+	@echo "→ format"
+	@test -z "$$(gofmt -l -s $$(git ls-files '*.go' | grep -v '_templ.go$$'))" || { gofmt -l -s .; echo "run: make fmt"; exit 1; }
+	@for f in $$(git ls-files '*.templ'); do \
+		cmp -s <($(GO) tool templ fmt -stdout "$$f" 2>/dev/null) "$$f" || { echo "$$f: run make fmt"; exit 1; }; done
+	@echo "→ go vet + golangci-lint"
+	@$(GO) vet ./...
+	@$(TOOLS) golangci-lint run ./...
+	@echo "→ tsc (TypeScript 7) + biome"
+	@$(NODE_BIN)/tsc -p tsconfig.json
+	@$(NODE_BIN)/biome ci web
+	@echo "→ govulncheck"
+	@$(TOOLS) govulncheck ./...
+
+.PHONY: test
+test: gen ## Run tests with the race detector
+	@CGO_ENABLED=1 $(GO) test -race -count=1 ./...
+
+.PHONY: budget
+budget: build ## Enforce payload, size, cold-start and latency budgets
+	@$(GO) run ./cmd/budget -bin $(BIN)
+
+.PHONY: ci
+ci: check test budget ## Everything CI runs
+
+## —— Ship ——————————————————————————————————————————————————
+.PHONY: build
+build: gen web ## Static, trimmed, CGO-free production binary → bin/app
+	@$(GO) build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/app
+	@echo "built $(BIN) ($$(du -h $(BIN) | cut -f1))"
+
+.PHONY: run
+run: build ## Build and run the production binary
+	@./$(BIN)
+
+## —— Maintain ——————————————————————————————————————————————
+HTMX_VERSION ?= $(shell cat web/vendor/htmx/VERSION)
+.PHONY: vendor
+vendor: ## Refresh vendored htmx (HTMX_VERSION=x.y.z) and re-pin checksums
+	@cd web/vendor/htmx && for f in htmx.min.js ext/hx-sse.min.js htmx.d.ts; do \
+		curl -sSfL --max-time 30 -o "$$(basename $$f)" "https://cdn.jsdelivr.net/npm/htmx.org@$(HTMX_VERSION)/dist/$$f"; done \
+		&& shasum -a 256 htmx.min.js hx-sse.min.js htmx.d.ts > SHA256SUMS && echo $(HTMX_VERSION) > VERSION
+	@echo "htmx $(HTMX_VERSION) vendored; review the diff and commit"
+
+.PHONY: tidy
+tidy: ## Tidy Go modules
+	@$(GO) mod tidy
+	@$(GO) mod tidy -modfile=tools/go.mod
+
+.PHONY: clean
+clean: ## Remove build output
+	@rm -rf bin tmp
+	@find web/dist -mindepth 1 -not -name '.keep' -delete
+
+node_modules: package.json package-lock.json
+	@npm ci --no-audit --no-fund --loglevel=error
+	@touch node_modules
+
+.PHONY: help
+help:
+	@awk 'BEGIN {FS = ":.*##"} /^## ——/ {printf "\n\033[2m%s\033[0m\n", substr($$0, 4)} \
+		/^[a-z-]+:.*##/ {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo

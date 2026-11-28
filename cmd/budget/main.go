@@ -1,0 +1,237 @@
+// Command budget enforces the performance budgets in PLAN.md §7 against a real
+// production binary. `make budget` runs it, and it fails the build when any budget is
+// exceeded.
+//
+// It boots the binary, times cold start to the first ready response, measures the
+// bytes the first route actually transfers, and samples HTML latency.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+)
+
+type budget struct {
+	name  string
+	got   float64
+	limit float64
+	unit  string
+}
+
+func main() {
+	binPath := flag.String("bin", "bin/app", "production binary to measure")
+	n := flag.Int("n", 2000, "requests for the latency sample")
+	flag.Parse()
+
+	if err := run(*binPath, *n); err != nil {
+		fmt.Fprintln(os.Stderr, "budget:", err)
+		os.Exit(1)
+	}
+}
+
+func run(binPath string, n int) error {
+	info, err := os.Stat(binPath)
+	if err != nil {
+		return fmt.Errorf("stat binary (run `make build` first): %w", err)
+	}
+
+	addr, err := freeAddr()
+	if err != nil {
+		return err
+	}
+	dataDir, err := os.MkdirTemp("", "budget-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dataDir) }()
+
+	// Prime: some OSes (macOS) scan a newly built executable on its first launch, which
+	// would be charged to cold start. An invalid config makes the app exit immediately.
+	prime := exec.Command(binPath)
+	prime.Env = append(os.Environ(), "APP_ENV=__prime__")
+	_ = prime.Run()
+
+	cmd := exec.Command(binPath)
+	cmd.Env = append(os.Environ(), "APP_ENV=prod", "APP_ADDR="+addr, "APP_DATA_DIR="+dataDir, "APP_LOG_LEVEL=error")
+	cmd.Stderr = os.Stderr
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+
+	base := "http://" + addr
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 16}}
+	coldStart, err := waitReady(client, base+"/readyz", start)
+	if err != nil {
+		return err
+	}
+
+	js, css, html, err := firstRoute(client, base)
+	if err != nil {
+		return err
+	}
+	p50, p99, err := latency(client, base+"/", n)
+	if err != nil {
+		return err
+	}
+
+	results := []budget{
+		{"JS, first route (gzip)", float64(js) / 1024, 30, "KB"},
+		{"CSS, first route (gzip)", float64(css) / 1024, 10, "KB"},
+		{"HTML, first route (gzip)", float64(html) / 1024, 14, "KB"},
+		{"Binary size", float64(info.Size()) / (1 << 20), 30, "MB"},
+		{"Cold start → ready", ms(coldStart), 50, "ms"},
+		{"HTML latency p99 (local)", ms(p99), 10, "ms"},
+	}
+
+	fmt.Printf("\n  %-28s %10s %10s\n", "budget", "actual", "limit")
+	failed := false
+	for _, b := range results {
+		mark := "\033[32m✓\033[0m"
+		if b.got > b.limit {
+			mark, failed = "\033[31m✗\033[0m", true
+		}
+		fmt.Printf("%s %-28s %8.2f%s %8.0f%s\n", mark, b.name, b.got, b.unit, b.limit, b.unit)
+	}
+	fmt.Printf("  (HTML latency p50 %.2fms over %d requests)\n\n", ms(p50), n)
+	if failed {
+		return errors.New("over budget")
+	}
+	return nil
+}
+
+func waitReady(c *http.Client, url string, start time.Time) (time.Duration, error) {
+	deadline := start.Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if res, err := c.Get(url); err == nil {
+			_ = res.Body.Close()
+			if res.StatusCode == http.StatusNoContent {
+				return time.Since(start), nil
+			}
+		}
+		time.Sleep(500 * time.Microsecond)
+	}
+	return 0, errors.New("server never became ready")
+}
+
+var (
+	scriptRe = regexp.MustCompile(`<script[^>]+src="([^"]+)"`)
+	styleRe  = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"|<link[^>]+href="([^"]+)"[^>]+rel="stylesheet"`)
+)
+
+// firstRoute returns the gzip-transferred bytes of the JS, CSS and HTML a cold visit to
+// / downloads.
+func firstRoute(c *http.Client, base string) (js, css, html int, err error) {
+	page, n, err := fetch(c, base+"/", true)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	html = n
+	for _, m := range scriptRe.FindAllStringSubmatch(page, -1) {
+		_, sz, err := fetch(c, base+m[1], false)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		js += sz
+	}
+	for _, m := range styleRe.FindAllStringSubmatch(page, -1) {
+		_, sz, err := fetch(c, base+m[1]+m[2], false)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		css += sz
+	}
+	return js, css, html, nil
+}
+
+// fetch requests url with gzip and returns the transferred size. With decode it also
+// returns the body re-fetched as identity (for parsing).
+func fetch(c *http.Client, url string, decode bool) (string, int, error) {
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	res, err := c.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	b, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("GET %s: %s", url, res.Status)
+	}
+	if !decode {
+		return "", len(b), nil
+	}
+	req2, _ := http.NewRequest(http.MethodGet, url, nil)
+	req2.Header.Set("Accept-Encoding", "identity")
+	res2, err := c.Do(req2)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = res2.Body.Close() }()
+	plain, err := io.ReadAll(res2.Body)
+	return string(plain), len(b), err
+}
+
+func latency(c *http.Client, url string, n int) (p50, p99 time.Duration, err error) {
+	const workers = 4
+	durs := make([]time.Duration, 0, n)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var firstErr error
+	jobs := make(chan struct{}, n)
+	for range n {
+		jobs <- struct{}{}
+	}
+	close(jobs)
+	for range workers {
+		wg.Go(func() {
+			for range jobs {
+				t := time.Now()
+				res, err := c.Get(url)
+				if err == nil {
+					_, _ = io.Copy(io.Discard, res.Body)
+					_ = res.Body.Close()
+				}
+				d := time.Since(t)
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				durs = append(durs, d)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return 0, 0, firstErr
+	}
+	slices.Sort(durs)
+	return durs[len(durs)/2], durs[len(durs)*99/100], nil
+}
+
+func freeAddr() (string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String(), nil
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

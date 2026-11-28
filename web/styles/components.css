@@ -1,0 +1,134 @@
+/* Small, unopinionated primitives. Feature components live beside their web components. */
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-1);
+  text-decoration: none;
+  & svg { inline-size: 1.4rem; block-size: 1.4rem; }
+}
+
+.btn {
+  --btn-bg: var(--surface-1);
+  --btn-fg: var(--text-1);
+  --btn-border: var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2xs);
+  min-block-size: 2.5rem;
+  padding: 0 var(--space-s);
+  border: 1px solid var(--btn-border);
+  border-radius: var(--radius-m);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-size: var(--step--1);
+  font-weight: 560;
+  text-decoration: none;
+  box-shadow: var(--shadow-1);
+  transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+
+  &:hover { --btn-bg: var(--surface-2); }
+  &:active { transform: scale(0.97); }
+  &:focus-visible { outline: none; box-shadow: var(--ring); }
+  &:disabled, &[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+
+  &.primary {
+    --btn-bg: var(--accent);
+    --btn-fg: var(--accent-contrast);
+    --btn-border: transparent;
+    &:hover { --btn-bg: var(--accent-hover); }
+  }
+  &.ghost {
+    --btn-bg: transparent;
+    --btn-border: transparent;
+    box-shadow: none;
+    &:hover { --btn-bg: var(--surface-2); }
+  }
+}
+
+.card {
+  padding: var(--space-m);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.15em 0.6em;
+  border-radius: var(--radius-round);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--step--2);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.eyebrow {
+  color: var(--accent);
+  font-size: var(--step--1);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lede { color: var(--text-2); font-size: var(--step-1); line-height: 1.45; }
+
+.muted { color: var(--text-2); }
+
+.input {
+  min-block-size: 2.5rem;
+  padding: 0 var(--space-xs);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface-1);
+  transition: box-shadow var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+  &:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+}
+
+output.flash {
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  color: var(--text-2);
+  &:not(:empty) { animation: pop var(--dur-3) var(--ease-spring); }
+}
+
+/* htmx request indicators (htmx's injected CSS is disabled for CSP) */
+.htmx-indicator { opacity: 0; transition: opacity var(--dur-2) var(--ease-out); }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
+
+/* <connection-status>: the server renders it, the element keeps it live */
+connection-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  color: var(--text-2);
+  font-size: var(--step--1);
+  &::before {
+    content: "";
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: 50%;
+    background: var(--success);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--success) 22%, transparent);
+    transition: background-color var(--dur-2) var(--ease-out);
+  }
+  &[data-state="offline"]::before {
+    background: var(--warning);
+    box-shadow: 0 0 0 3px color-mix(in oklch, var(--warning) 22%, transparent);
+  }
+}
+
+@keyframes pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}

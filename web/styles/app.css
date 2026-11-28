@@ -1,0 +1,14 @@
+/*
+ * Entry stylesheet. Layer order is declared once, here, so specificity never fights:
+ * later layers win, and unlayered CSS (avoid it) beats them all.
+ * esbuild bundles and minifies the imports. Authoring is plain, modern CSS.
+ */
+@layer reset, tokens, base, layout, components, utilities, transitions;
+
+@import "reset.css" layer(reset);
+@import "tokens.css" layer(tokens);
+@import "base.css" layer(base);
+@import "layout.css" layer(layout);
+@import "components.css" layer(components);
+@import "utilities.css" layer(utilities);
+@import "transitions.css" layer(transitions);
