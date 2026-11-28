@@ -18,7 +18,7 @@ templ Page(notes []store.ListNotesRow, cursor uint64) {
 				Open this page in two tabs. Every change is an action, recorded as an event, projected into SQLite
 				and streamed to every tab. It works without JavaScript too.
 			</p>
-			@ui.ActionForm("notes.create.v1", templ.Attributes{"class": "cluster", "data-reset": true}) {
+			@ui.ActionForm("notes.create.v1", templ.Attributes{"class": "cluster", "data-reset": true, "data-write": true}) {
 				<label class="visually-hidden" for="new-note">New note</label>
 				<input id="new-note" class="input grow" name="title" required maxlength="200" placeholder="Write a note…" autocomplete="off"/>
 				<button class="btn primary">Add</button>
@@ -29,7 +29,7 @@ templ Page(notes []store.ListNotesRow, cursor uint64) {
 				}
 			</ul>
 			<p class="notes-empty muted">No notes yet.</p>
-			@ui.ActionForm("notes.clear_done.v1", nil) {
+			@ui.ActionForm("notes.clear_done.v1", templ.Attributes{"data-write": true}) {
 				<button class="btn ghost">Clear done</button>
 			}
 		</section>
@@ -38,7 +38,7 @@ templ Page(notes []store.ListNotesRow, cursor uint64) {
 
 templ Row(n store.ListNotesRow) {
 	<li id={ rowID(n.ID.String()) } class="note card cluster" data-done?={ n.Done }>
-		@ui.ActionForm("notes.set_done.v1", nil) {
+		@ui.ActionForm("notes.set_done.v1", templ.Attributes{"data-write": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
 			<input type="hidden" name="done" value={ boolStr(!n.Done) }/>
 			<button class="btn ghost check" aria-pressed={ boolStr(n.Done) } aria-label="Done">
@@ -49,12 +49,12 @@ templ Row(n store.ListNotesRow) {
 				}
 			</button>
 		}
-		@ui.ActionForm("notes.rename.v1", templ.Attributes{"class": "grow", "hx-trigger": "change"}) {
+		@ui.ActionForm("notes.rename.v1", templ.Attributes{"class": "grow", "hx-trigger": "change", "data-readonly": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
 			<label class="visually-hidden" for={ "title-" + n.ID.String() }>Title</label>
 			<input id={ "title-" + n.ID.String() } class="input bare" name="title" value={ n.Title } required maxlength="200"/>
 		}
-		@ui.ActionForm("notes.delete.v1", nil) {
+		@ui.ActionForm("notes.delete.v1", templ.Attributes{"data-write": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
 			<button class="btn ghost" aria-label="Delete">✕</button>
 		}

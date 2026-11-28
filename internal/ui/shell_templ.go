@@ -53,7 +53,17 @@ func Shell(title string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\" alt=\"\" width=\"22\" height=\"22\"> bootstrap</a> <connection-status>Online</connection-status></div></header><main class=\"shell-main center\" id=\"main\"><output id=\"flash\" class=\"flash-outlet\" aria-live=\"polite\"></output>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 2, "\" alt=\"\" width=\"22\" height=\"22\"> bootstrap</a><nav class=\"cluster shell-nav\" aria-label=\"Account\"><connection-status>Online</connection-status> ")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			for _, item := range EnvFrom(ctx).Header {
+				templ_7745c5c3_Err = item.Render(ctx, templ_7745c5c3_Buffer)
+				if templ_7745c5c3_Err != nil {
+					return templ_7745c5c3_Err
+				}
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</nav></div></header><main class=\"shell-main center\" id=\"main\"><output id=\"flash\" class=\"flash-outlet\" aria-live=\"polite\"></output>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -61,7 +71,7 @@ func Shell(title string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 3, "</main><footer class=\"shell-footer\"><div class=\"center cluster\"><span>Go · templ · htmx 4 · Web Components · NATS JetStream · SQLite</span></div></footer></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "</main><footer class=\"shell-footer\"><div class=\"center cluster\"><span>Go · templ · htmx 4 · Web Components · NATS JetStream · SQLite</span></div></footer></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

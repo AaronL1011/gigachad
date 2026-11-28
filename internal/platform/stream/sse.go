@@ -16,6 +16,10 @@ const Path = "/stream"
 // Heartbeat keeps idle connections alive through proxies and refreshes the client's cursor.
 var Heartbeat = 20 * time.Second
 
+// Revalidate is how often an open stream re-resolves its principal. If who it
+// belongs to has changed (signed out, removed, switched tenant), the tab reloads.
+var Revalidate = time.Minute
+
 // AheadTimeout is how long a connection whose cursor is ahead of this node waits for
 // the node to catch up before telling the client to reload.
 var AheadTimeout = 5 * time.Second
@@ -25,10 +29,11 @@ var AheadTimeout = 5 * time.Second
 // The resume cursor is Last-Event-ID (set by the client on reconnect) if present,
 // otherwise ?after (the sequence the page was rendered at, so nothing falls between
 // render and connect), and otherwise "now". The stream ends when draining closes.
-func (h *Hub) Handler(draining <-chan struct{}) http.Handler {
+// resolve (may be nil) re-checks the principal every Revalidate.
+func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who, ok := identity.From(r.Context())
-		if !ok || identity.ValidTenant(who.Tenant) != nil {
+		if !ok || !who.InTenant() || identity.ValidTenant(who.Tenant) != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -78,6 +83,14 @@ func (h *Hub) Handler(draining <-chan struct{}) http.Handler {
 		if flush() != nil {
 			return
 		}
+
+		c, untrack := h.track(who)
+		defer untrack()
+		if h.OnOpen != nil {
+			h.OnOpen(r.Context(), who)
+		}
+		reval := time.NewTicker(Revalidate)
+		defer reval.Stop()
 
 		sent := cursor // the last id the client has seen
 		tick := time.NewTicker(Heartbeat)
@@ -154,6 +167,19 @@ func (h *Hub) Handler(draining <-chan struct{}) http.Handler {
 					buf.WriteString(": ping\n\n")
 				}
 				if flush() != nil {
+					return
+				}
+			case <-c.reset:
+				h.reset(&buf)
+				_ = flush()
+				return
+			case <-reval.C:
+				if resolve == nil {
+					continue
+				}
+				if now, err := resolve(r); err == nil && now != who {
+					h.reset(&buf)
+					_ = flush()
 					return
 				}
 			case <-draining:

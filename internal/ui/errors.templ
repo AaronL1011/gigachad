@@ -23,7 +23,12 @@ templ ActionErrorPage(e *catalog.Error, back string) {
 			<p class="eyebrow">{ string(e.Code) }</p>
 			<h1>That didn’t work.</h1>
 			@ActionError(e)
-			<p><a class="btn" href={ templ.SafeURL(back) }>Go back</a></p>
+			<p class="cluster">
+				<a class="btn" href={ templ.SafeURL(back) }>Go back</a>
+				if e.Code == "unauthorized" && SignInURL(ctx, back) != "" {
+					<a class="btn primary" href={ templ.SafeURL(SignInURL(ctx, back)) }>Sign in</a>
+				}
+			</p>
 		</section>
 	}
 }

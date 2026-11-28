@@ -40,3 +40,16 @@ func TestRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestDerive(t *testing.T) {
+	a, b := Derive("auth.email", "a@x.io"), Derive("auth.email", "a@x.io")
+	if a != b || a == Derive("auth.email", "b@x.io") || a == Derive("other", "a@x.io") {
+		t.Fatal("Derive must be deterministic and namespace-separated")
+	}
+	if a[6]>>4 != 8 || a[8]>>6 != 2 {
+		t.Fatalf("want UUIDv8, got %s", a)
+	}
+	if _, err := Parse(a.String()); err != nil {
+		t.Fatal(err)
+	}
+}

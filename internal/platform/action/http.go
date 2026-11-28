@@ -33,6 +33,9 @@ type Views struct {
 	Error func(e *catalog.Error) templ.Component
 	// ErrorPage renders a full page for plain form posts (no JavaScript).
 	ErrorPage func(e *catalog.Error, back string) templ.Component
+	// SignIn, if set, returns where a signed-out visitor posting a plain form is sent
+	// ("" for nowhere).
+	SignIn func(r *http.Request, back string) string
 }
 
 // Handler serves POST /a/{name}. It's content-negotiated:
@@ -48,7 +51,7 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 		kind := negotiate(r)
 		name := r.PathValue("name")
 		def, ok := d.cat.LookupAction(name)
-		if !ok {
+		if !ok || def.Internal {
 			respondErr(w, r, kind, v, catalog.NotFound("unknown action "+name))
 			return
 		}
@@ -59,11 +62,7 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 			respondErr(w, r, kind, v, err)
 			return
 		}
-		who, ok := identity.From(r.Context())
-		if !ok {
-			respondErr(w, r, kind, v, &catalog.Error{Code: catalog.CodeUnauthorized, Message: "sign in required"})
-			return
-		}
+		who, _ := identity.From(r.Context()) // a visitor is the zero principal; Authorize decides
 
 		res, err := d.Dispatch(r.Context(), Request{Name: name, ID: key, Payload: payload, Who: who})
 		if err != nil {
@@ -162,14 +161,11 @@ func tooLarge(err error) error {
 
 // safeNext only allows local paths, so _next can't be used as an open redirect.
 func safeNext(r *http.Request, next string) string {
-	ok := func(s string) bool {
-		return strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") && !strings.HasPrefix(s, "/\\")
+	if s := httpx.SafeNext(next, ""); s != "" {
+		return s
 	}
-	if ok(next) {
-		return next
-	}
-	if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host && ok(ref.RequestURI()) {
-		return ref.RequestURI()
+	if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host {
+		return httpx.SafeNext(ref.RequestURI(), "/")
 	}
 	return "/"
 }
@@ -177,9 +173,14 @@ func safeNext(r *http.Request, next string) string {
 func respondErr(w http.ResponseWriter, r *http.Request, kind respKind, v Views, err error) {
 	e := catalog.AsError(err)
 	w.Header().Set("Cache-Control", "no-store")
+	if e.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
+	}
 	switch {
 	case kind == kindJSON:
 		writeJSON(w, e.Status(), map[string]any{"error": e})
+	case kind == kindForm && e.Code == catalog.CodeUnauthorized && v.SignIn != nil && v.SignIn(r, safeNext(r, "")) != "":
+		http.Redirect(w, r, v.SignIn(r, safeNext(r, "")), http.StatusSeeOther)
 	case kind == kindHTMX && v.Error != nil:
 		httpx.Render(w, r, e.Status(), v.Error(e))
 	case v.ErrorPage != nil:

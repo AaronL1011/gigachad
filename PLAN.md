@@ -226,24 +226,27 @@ HLC and rank logic exist in both Go and TS, and **shared golden test vectors** k
 - Every subject and query is tenant-scoped. A stream only receives its session's tenant. Membership changes
   reconfigure live streams.
 - Presence (who is here) uses NATS KV with a TTL.
+- Two kernel ports keep this removable: `Identify` (who: the auth battery) and `Scope` (which tenant and role:
+  the tenancy battery). Without auth everyone is one anonymous owner; without tenancy all users share the
+  default tenant.
 
 ---
 
 ## 4. Batteries (all included, each removable)
 
 ```go
-// cmd/app/main.go
-func main() {
-    app.Run(
-        telemetry.Module(), ratelimit.Module(), auth.Module(), email.Module(),
-        jobs.Module(), uploads.Module(), i18n.Module(), agent.Module(),
-        tenancy.Module(), example.Module(),
-    )
+// internal/app/app.go (cmd/app runs kernel.Main(app.Modules()...))
+func Modules() []kernel.Module {
+    return []kernel.Module{
+        email.Module(), ratelimit.Module(), auth.Module(), tenancy.Module(),
+        // later: telemetry, jobs, uploads, i18n, agent
+        home.Module(), example.Module(),
+    }
 }
 ```
 
-`Module` is `interface{ Name() string; Register(*kernel.Kernel) error }`. The kernel exposes router, catalog,
-bus, db, jobs, config and logger.
+A module is `kernel.ModuleFunc{ID, Fn}`. Batteries fill kernel *ports* (`Identify`, `Scope`, `Users`, `Mailer`,
+`Limiter`, `SignInPath`, `NoTenantPath`) and add header items, routes, catalog entries and reactors.
 
 | Module     | Contents |
 |------------|----------|
@@ -266,7 +269,7 @@ bootstrap-template/
 ├── Makefile
 ├── go.mod                       # includes `tool` directives (templ, sqlc, golangci-lint, govulncheck)
 ├── cmd/
-│   ├── app/                     # main.go: wires modules (the only composition root)
+│   ├── app/                     # main.go: runs internal/app.Modules()
 │   ├── dev/                     # development loop (watch, rebuild, restart)
 │   ├── webbuild/                # esbuild Go API → web/dist
 │   ├── budget/                  # budget enforcement against a real binary
@@ -276,7 +279,7 @@ bootstrap-template/
 │   │   ├── kernel/ httpx/ assets/ config/ devreload/
 │   │   ├── catalog/ bus/ db/ projection/ stream/ action/ id/ codegen/ hlc/ rank/
 │   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry tenancy agent llm/…
-│   ├── app/                     # feature modules, one folder each
+│   ├── app/                     # app.go (the module list: the composition root) + feature modules
 │   │   ├── home/
 │   │   └── example/             # deletable reference module: catalog.go handle.go project.go stream.go
 │   │                            #   migrations/*.sql views.templ *_test.go
@@ -336,7 +339,7 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 |---|-----------|------|
 | M0 ✅ | **Skeleton:** Makefile, tool pins, kernel, config, slog, assets pipeline, dev reload, CSS tokens and layout, budgets in CI | Styled hello page, live reload, budget report |
 | M1 ✅ | **Core:** ids, catalog + codegen, embedded JetStream, SQLite + per-module migrations, projector (checkpointed, `WaitFor`), action ingress (form/JSON, idempotency, atomic multi-event commit, OCC retry, typed errors, no-JS fallback), stream hub (channels, ring replay, reset), TS event runtime, `example` module | Two tabs: an edit in one morphs into the other; drop the network and it resumes from `Last-Event-ID`; works with JS disabled |
-| M2 | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
+| M2 ✅ | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
 | M3 | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
 | M4 | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
 | M5 | **Agent runtime:** llm interface, OpenAI-compatible adapter, catalog→tools, autonomy policies, proposals, durable runs, token streaming, agent-composable views, scheduled agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
@@ -365,6 +368,11 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D10 | SSE fan-out is fed by the local projector through an in-process hub with a replay ring. There are no per-connection JetStream consumers. |
 | D11 | Rendered stream partials are per channel, not per viewer. Per-viewer differences (e.g. "you") are handled by CSS or by components reading the JSON envelope. |
 | D12 | htmx View Transitions are opt-in per swap, never global. |
+| D13 | Identity is two ports: `Identify` (who, from the auth battery) and `Scope` (tenant and role, from the tenancy battery). Authorization is per action (`Allow`, `Internal`, `RateLimit`) and checked by the dispatcher for every transport. |
+| D14 | Users and credentials are event-sourced in the `system` tenant. Uniqueness (one user per email) uses a derived aggregate ID (`id.Derive`) with `ExpectNew`, so it holds across nodes without a unique index in the log. |
+| D15 | All of a tenant's membership events are on the tenant's own aggregate. Membership changes are totally ordered, and invariants ("always an owner", "admins can't touch owners") hold under concurrency via OCC. |
+| D16 | Invites carry no secret. They are accepted by signing in with the invited address, which the magic link has verified. Magic-link and passkey-ceremony tokens live hashed in KV, single use (revision-checked delete). |
+| D17 | The current tenant is a cookie, checked against membership on every request. Switching resets the session's streams, so one browser session shows one tenant at a time. |
 
 ## 10. Implementation notes
 
@@ -414,3 +422,30 @@ Anything it needs that turns out to be generic is pushed back upstream.
   local projection reaches the log head. Eight concurrent writers on one aggregate converge.
 - **Watchdogs:** Go binaries can catch `SIGALRM` (go-rod does). Browser probes need a `kill -9` watchdog, not
   only `perl alarm`.
+
+### From M2
+
+- **Policies:** `catalog.Allow(roles...)` (default: owner, admin, member), `catalog.Internal()` (only trusted
+  server code, via `Dispatcher.Do` with a `System`-role principal; hidden as 404 over HTTP and left out of
+  codegen) and `catalog.RateLimit(n, per)`. Order: authorize → rate limit → decode/validate. Pages run internal
+  actions *on behalf of* a user: principal `{Actor: user, Role: System}`, so the event still records who.
+- **Reactors** (`reactor.On[E](k.Reactors, name, fn)`) are durable JetStream consumers for side effects, once
+  per cluster (invite emails). **`projection.AfterCommit`** hooks are node-local (stream resets on role change).
+- **Sessions:** cookie `<user>.<secret>`; the KV key is `<user>.<sha256(secret)>`, so a bucket dump can't be
+  replayed and a user's sessions list by prefix. Sliding expiry (refresh after an hour of use).
+- **Magic links** open a confirmation page; only its POST uses the token. Mail scanners follow GETs.
+- **Passkeys:** discoverable credentials, conditional UI (autofill) plus a button. Disabled on a bare-IP
+  `APP_PUBLIC_URL` (WebAuthn needs a domain), so `kerneltest` uses `localhost`. Tested with
+  `virtualwebauthn` in Go and Chrome's CDP virtual authenticator in the browser probe.
+- **Stream resets** now also mean "your access changed": sign-out, session revocation, tenant switch, removal,
+  role change. `stream.Reset(sel)` is cluster-wide (core NATS); `ResetLocal` is for AfterCommit hooks.
+- **Presence:** each node heartbeats its open streams into KV bucket `presence` (key
+  `<tenant>.<actor>.<node>`, TTL 60 s, beat 20 s, plus one on connect).
+- **Per-role UI** follows D11: `<body data-role>` and CSS hide `data-write` controls from viewers. The server
+  enforces roles regardless.
+- **Leaving a streaming page** detaches the SSE element on `pagehide`, so the extension ends cleanly instead
+  of logging a network error (address-bar navigations still cancel the fetch first; that one log is benign).
+  A bfcache-restored page with an ended stream reloads.
+- **Chromium view-transition race:** a page that is ready very early can be revealed before its styles are
+  resolved, which skips the transition and throws "Transition was aborted… opt-in disabled". A tiny classic
+  `reveal.js` after the stylesheet forces style resolution (CSP-clean, immutable-cached).

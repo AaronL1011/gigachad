@@ -1,9 +1,13 @@
 // Package action executes actions. It's the one way state changes, whoever calls:
 // a browser form, htmx, a web component, the offline outbox, an agent or a job.
 //
-// Each dispatch runs: decode → validate → idempotency check → handler → atomic append
-// with optimistic concurrency. On conflict it waits for local projections to catch up
-// and re-runs the handler against fresh state.
+// Each dispatch runs: authorize → rate limit → decode → validate → idempotency check →
+// handler → atomic append with optimistic concurrency. On conflict it waits for local
+// projections to catch up and re-runs the handler against fresh state.
+//
+// Trusted code dispatches typed values directly:
+//
+//	d.Do(ctx, identity.SystemIn(tenant), RegisterUser{…})
 package action
 
 import (
@@ -12,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"reflect"
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
@@ -19,6 +24,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
 )
 
@@ -26,7 +32,8 @@ import (
 type Request struct {
 	Name    string
 	ID      id.ID  // idempotency key; zero = generate
-	Payload []byte // JSON
+	Payload []byte // JSON (from the wire)
+	Value   any    // or an already-typed action (in-process); Name may then be empty
 	Who     identity.Principal
 }
 
@@ -48,11 +55,13 @@ type Dispatcher struct {
 
 	// MaxAttempts bounds conflict retries.
 	MaxAttempts int
+	// Limiter enforces per-action rate limits (catalog.RateLimit).
+	Limiter limit.Limiter
 }
 
 // New creates a dispatcher. It can't dispatch until Attach provides the event log.
 func New(c *catalog.Catalog, d *db.DB, p *projection.Projector, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10}
+	return &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10, Limiter: limit.Unlimited{}}
 }
 
 // Attach wires the event log once the bus is up.
@@ -61,16 +70,45 @@ func (d *Dispatcher) Attach(l *eventlog.Log) { d.el = l }
 // Projector exposes the projector (for WaitFor in transports).
 func (d *Dispatcher) Projector() *projection.Projector { return d.proj }
 
+// Do dispatches a typed action as who and waits until this node's projections
+// include it, so the caller can read its effects straight away.
+func (d *Dispatcher) Do(ctx context.Context, who identity.Principal, v any) (Result, error) {
+	res, err := d.Dispatch(ctx, Request{Value: v, Who: who})
+	if err != nil || res.Seq == 0 {
+		return res, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return res, d.proj.WaitFor(wctx, res.Seq)
+}
+
 // Dispatch runs one action to completion.
 func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) {
-	def, ok := d.cat.LookupAction(req.Name)
-	if !ok {
-		return Result{}, catalog.NotFound("unknown action " + req.Name)
+	def, err := d.lookup(req)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := def.Authorize(req.Who); err != nil {
+		return Result{}, err
 	}
 	if err := identity.ValidTenant(req.Who.Tenant); err != nil {
 		return Result{}, catalog.Forbidden("no tenant")
 	}
-	v, err := def.Decode(req.Payload)
+	if def.Limit != nil && req.Who.Role != identity.System {
+		ok, retry, err := d.Limiter.Allow(ctx, "action:"+def.Name+":"+req.Who.Actor, *def.Limit)
+		if err != nil {
+			return Result{}, err
+		}
+		if !ok {
+			return Result{}, catalog.TooMany(retry)
+		}
+	}
+	var v any
+	if req.Value != nil {
+		v, err = def.Check(req.Value)
+	} else {
+		v, err = def.Decode(req.Payload)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -87,7 +125,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 	}
 
 	for attempt := 1; ; attempt++ {
-		cmd := catalog.NewCmd(d.cat, req.ID, def.Name, req.Who.Actor, req.Who.Tenant, time.Now().UTC())
+		cmd := catalog.NewCmd(d.cat, req.ID, def.Name, req.Who, time.Now().UTC())
 		if err := def.Handle(ctx, cmd, v); err != nil {
 			return res, err
 		}
@@ -119,6 +157,21 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 			return res, fmt.Errorf("action %s: %w", def.Name, err)
 		}
 	}
+}
+
+func (d *Dispatcher) lookup(req Request) (*catalog.ActionDef, error) {
+	if req.Value != nil {
+		def, ok := d.cat.ActionFor(reflect.TypeOf(req.Value))
+		if !ok {
+			return nil, fmt.Errorf("action: %T is not a registered action", req.Value)
+		}
+		return def, nil
+	}
+	def, ok := d.cat.LookupAction(req.Name)
+	if !ok {
+		return nil, catalog.NotFound("unknown action " + req.Name)
+	}
+	return def, nil
 }
 
 // catchUp waits for local projections to reach the current log head, so a re-run

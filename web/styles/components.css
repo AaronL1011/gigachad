@@ -151,6 +151,39 @@ connection-status {
   & ul { margin: var(--space-3xs) 0 0; padding-inline-start: 1.2em; }
 }
 
+.notice {
+  padding: var(--space-xs) var(--space-s);
+  border: 1px solid color-mix(in oklch, var(--accent) 40%, transparent);
+  border-radius: var(--radius-m);
+  background: color-mix(in oklch, var(--accent) 10%, var(--surface-1));
+  font-size: var(--step--1);
+}
+
+/* A plain list of rows (members, sessions, …). */
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  & > li + li { padding-block-start: var(--space-2xs); border-block-start: 1px solid var(--border); }
+}
+
+/* Online dot (presence). */
+.dot {
+  display: inline-block;
+  inline-size: 0.5em;
+  block-size: 0.5em;
+  border-radius: 50%;
+  background: var(--text-3);
+  &[data-on] { background: oklch(70% 0.17 150); }
+}
+
+/*
+ * Per-viewer differences in shared markup (D11): the body carries the viewer's
+ * role, and write controls carry data-write. The server enforces roles regardless.
+ */
+[data-role="viewer"] [data-write] { display: none; }
+[data-role="viewer"] [data-readonly] { pointer-events: none; }
+
 /* Example module */
 .notes { margin: 0; padding: 0; list-style: none; }
 .note {

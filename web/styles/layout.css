@@ -66,3 +66,6 @@
 [data-gap="m"]   { --gap: var(--space-m); }
 [data-gap="l"]   { --gap: var(--space-l); }
 [data-gap="xl"]  { --gap: var(--space-xl); }
+
+/* A single centered column, for focused pages such as sign-in. */
+.narrow { max-inline-size: 28rem; margin-inline: auto; inline-size: 100%; }

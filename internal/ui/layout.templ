@@ -22,13 +22,14 @@ templ Page(title string) {
 			<link rel="icon" href={ Asset(ctx, "root/icon.svg") } type="image/svg+xml"/>
 			<link rel="manifest" href={ Asset(ctx, "app.webmanifest") }/>
 			<link rel="stylesheet" href={ Asset(ctx, "app.css") }/>
+			<script src={ Asset(ctx, "reveal.js") }></script>
 			<script src={ Asset(ctx, "vendor.js") } defer></script>
 			<script type="module" src={ Asset(ctx, "app.js") }></script>
 			if IsDev(ctx) {
 				<script type="module" src={ Asset(ctx, "dev.js") }></script>
 			}
 		</head>
-		<body>
+		<body data-role={ viewerRole(ctx) }>
 			{ children... }
 		</body>
 	</html>

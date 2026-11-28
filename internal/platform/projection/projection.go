@@ -58,6 +58,8 @@ type Projector struct {
 
 	regs     []registration
 	handlers map[string][]HandlerFunc
+	afters   []afterReg
+	after    map[string][]func(context.Context, catalog.Envelope)
 	subs     []func([]catalog.Envelope)
 
 	mu      sync.Mutex
@@ -82,6 +84,27 @@ func On[E any](p *Projector, fn func(ctx context.Context, tx *sql.Tx, e catalog.
 				return err
 			}
 			return fn(ctx, tx, e)
+		},
+	})
+}
+
+type afterReg struct {
+	typ reflect.Type
+	fn  func(context.Context, catalog.Envelope)
+}
+
+// AfterCommit runs fn for each event of type E once its batch has committed on this
+// node. It runs on every node, and during catch-up after a restart too, so use it for
+// node-local effects only: cache invalidation, resetting live streams. External side
+// effects (email, webhooks) belong in a reactor, which runs once per cluster. fn runs
+// on the projector's goroutine and must not block.
+func AfterCommit[E any](p *Projector, fn func(ctx context.Context, e catalog.Event[E])) {
+	p.afters = append(p.afters, afterReg{
+		typ: reflect.TypeFor[E](),
+		fn: func(ctx context.Context, env catalog.Envelope) {
+			if e, err := catalog.Decode[E](env); err == nil {
+				fn(ctx, e)
+			}
 		},
 	})
 }
@@ -132,6 +155,14 @@ func (p *Projector) Start(ctx context.Context, l *eventlog.Log) error {
 			return fmt.Errorf("projection: handler for unregistered event type %s", r.typ)
 		}
 		p.handlers[def.Name] = append(p.handlers[def.Name], r.fn)
+	}
+	p.after = map[string][]func(context.Context, catalog.Envelope){}
+	for _, r := range p.afters {
+		def, ok := p.cat.EventFor(r.typ)
+		if !ok {
+			return fmt.Errorf("projection: after-commit hook for unregistered event type %s", r.typ)
+		}
+		p.after[def.Name] = append(p.after[def.Name], r.fn)
 	}
 
 	var seq uint64
@@ -254,6 +285,11 @@ func (p *Projector) apply(ctx context.Context, batch []catalog.Envelope) error {
 	close(p.changed)
 	p.changed = make(chan struct{})
 	p.mu.Unlock()
+	for _, env := range batch {
+		for _, fn := range p.after[env.Name] {
+			fn(ctx, env)
+		}
+	}
 	for _, fn := range p.subs {
 		fn(batch)
 	}

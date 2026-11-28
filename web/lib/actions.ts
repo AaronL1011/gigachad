@@ -17,9 +17,18 @@ export interface ActionResult {
 }
 
 export interface ActionErrorBody {
-  code: "invalid" | "not_found" | "forbidden" | "unauthorized" | "conflict" | "unavailable" | "internal";
+  code:
+    | "invalid"
+    | "not_found"
+    | "forbidden"
+    | "unauthorized"
+    | "conflict"
+    | "too_many"
+    | "unavailable"
+    | "internal";
   message: string;
   fields?: Record<string, string>;
+  retry_after?: number;
 }
 
 export class ActionError extends Error {

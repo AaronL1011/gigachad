@@ -4,7 +4,11 @@
 // SQLite projection with sqlc queries, live stream partials, and progressive
 // enhancement.
 //
-// Copy it to start a module, or delete the folder and its line in cmd/app/main.go.
+// Everything is scoped to the caller's tenant: rows, subjects and streams. Viewers
+// see the list but not the controls (CSS, via data-write), and the action policies
+// refuse their writes regardless.
+//
+// Copy it to start a module, or delete the folder and its line in internal/app/app.go.
 package example
 
 import (
@@ -39,7 +43,7 @@ func Module() kernel.Module {
 		project(k.Projector)
 		live(k.Stream, reads)
 
-		k.HandleFunc("GET /example", func(w http.ResponseWriter, r *http.Request) { page(w, r, k) })
+		k.Handle("GET /example", k.RequireMember(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { page(w, r, k) })))
 		return nil
 	}}
 }

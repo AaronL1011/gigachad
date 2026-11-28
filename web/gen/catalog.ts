@@ -29,6 +29,72 @@ export interface SetNoteDone {
   done: boolean;
 }
 
+export type Role = "owner" | "admin" | "member" | "viewer";
+
+export interface Invite {
+  /** Address to invite */
+  email: string;
+  /** Role they join with */
+  role: Role;
+}
+
+export type Leave = Record<string, never>;
+
+export interface RemoveMember {
+  /** The member */
+  actor: string;
+}
+
+export interface RenameTenant {
+  /** New display name */
+  name: string;
+}
+
+export interface RevokeInvite {
+  invite_id: ID;
+}
+
+export interface SetRole {
+  /** The member */
+  actor: string;
+  /** Their new role */
+  role: Role;
+}
+
+export interface EmailClaimed {
+  email: string;
+  user_id: ID;
+}
+
+export interface PasskeyAdded {
+  user_id: ID;
+  credential_id: string;
+  name: string;
+  credential: unknown;
+}
+
+export interface PasskeyRemoved {
+  user_id: ID;
+  credential_id: string;
+}
+
+export interface PasskeyUsed {
+  user_id: ID;
+  credential_id: string;
+  credential: unknown;
+}
+
+export interface UserRegistered {
+  user_id: ID;
+  email: string;
+  name?: string;
+}
+
+export interface UserRenamed {
+  user_id: ID;
+  name: string;
+}
+
 export interface NoteCreated {
   note_id: ID;
   title: string;
@@ -48,6 +114,47 @@ export interface NoteRenamed {
   title: string;
 }
 
+export interface TenantCreated {
+  name: string;
+  owner: string;
+}
+
+export interface InviteAccepted {
+  invite_id: ID;
+  actor: string;
+}
+
+export interface InviteRevoked {
+  invite_id: ID;
+}
+
+export interface InviteSent {
+  invite_id: ID;
+  email: string;
+  role: Role;
+  expires: Timestamp;
+}
+
+export interface MemberAdded {
+  actor: string;
+  role: Role;
+  invite_id?: ID;
+}
+
+export interface MemberRemoved {
+  actor: string;
+  left?: boolean;
+}
+
+export interface MemberRoleChanged {
+  actor: string;
+  role: Role;
+}
+
+export interface TenantRenamed {
+  name: string;
+}
+
 /** Every action, by name. */
 export interface Actions {
   /** Delete all done notes */
@@ -60,14 +167,40 @@ export interface Actions {
   "notes.rename.v1": RenameNote;
   /** Mark a note done or not done */
   "notes.set_done.v1": SetNoteDone;
+  /** Invite someone to the current tenant by email */
+  "tenancy.invite.v1": Invite;
+  /** Leave the current tenant */
+  "tenancy.leave.v1": Leave;
+  /** Remove a member from the current tenant */
+  "tenancy.remove_member.v1": RemoveMember;
+  /** Rename the current tenant */
+  "tenancy.rename.v1": RenameTenant;
+  /** Withdraw a pending invite */
+  "tenancy.revoke_invite.v1": RevokeInvite;
+  /** Change a member's role */
+  "tenancy.set_role.v1": SetRole;
 }
 
 /** Every event, by name. */
 export interface Events {
+  "auth.email_claimed.v1": EmailClaimed;
+  "auth.passkey_added.v1": PasskeyAdded;
+  "auth.passkey_removed.v1": PasskeyRemoved;
+  "auth.passkey_used.v1": PasskeyUsed;
+  "auth.user_registered.v1": UserRegistered;
+  "auth.user_renamed.v1": UserRenamed;
   "notes.created.v1": NoteCreated;
   "notes.deleted.v1": NoteDeleted;
   "notes.done_set.v1": NoteDoneSet;
   "notes.renamed.v1": NoteRenamed;
+  "tenancy.created.v1": TenantCreated;
+  "tenancy.invite_accepted.v1": InviteAccepted;
+  "tenancy.invite_revoked.v1": InviteRevoked;
+  "tenancy.invite_sent.v1": InviteSent;
+  "tenancy.member_added.v1": MemberAdded;
+  "tenancy.member_removed.v1": MemberRemoved;
+  "tenancy.member_role_changed.v1": MemberRoleChanged;
+  "tenancy.renamed.v1": TenantRenamed;
 }
 
 export type ActionName = keyof Actions;
@@ -89,5 +222,5 @@ export interface Envelope<N extends EventName = EventName> {
 /** Discriminated union of all envelopes: switch on .name to narrow .data. */
 export type AnyEnvelope = { [N in EventName]: Envelope<N> }[EventName];
 
-export const actionNames: readonly ActionName[] = ["notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.rename.v1", "notes.set_done.v1"];
-export const eventNames: readonly EventName[] = ["notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.renamed.v1"];
+export const actionNames: readonly ActionName[] = ["notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
+export const eventNames: readonly EventName[] = ["auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];

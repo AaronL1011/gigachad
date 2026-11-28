@@ -8,7 +8,12 @@
       "properties": {},
       "required": [],
       "title": "notes.clear_done.v1",
-      "type": "object"
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
     },
     "notes.create.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -29,7 +34,12 @@
         "title"
       ],
       "title": "notes.create.v1",
-      "type": "object"
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
     },
     "notes.delete.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -45,7 +55,12 @@
         "note_id"
       ],
       "title": "notes.delete.v1",
-      "type": "object"
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
     },
     "notes.rename.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -66,7 +81,12 @@
         "title"
       ],
       "title": "notes.rename.v1",
-      "type": "object"
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
     },
     "notes.set_done.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -86,10 +106,271 @@
         "note_id"
       ],
       "title": "notes.set_done.v1",
-      "type": "object"
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
+    "tenancy.invite.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Invite someone to the current tenant by email",
+      "properties": {
+        "email": {
+          "description": "Address to invite",
+          "type": "string"
+        },
+        "role": {
+          "description": "Role they join with",
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "email",
+        "role"
+      ],
+      "title": "tenancy.invite.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin"
+      ]
+    },
+    "tenancy.leave.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Leave the current tenant",
+      "properties": {},
+      "required": [],
+      "title": "tenancy.leave.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
+    "tenancy.remove_member.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Remove a member from the current tenant",
+      "properties": {
+        "actor": {
+          "description": "The member",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor"
+      ],
+      "title": "tenancy.remove_member.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin"
+      ]
+    },
+    "tenancy.rename.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Rename the current tenant",
+      "properties": {
+        "name": {
+          "description": "New display name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "tenancy.rename.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin"
+      ]
+    },
+    "tenancy.revoke_invite.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Withdraw a pending invite",
+      "properties": {
+        "invite_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "invite_id"
+      ],
+      "title": "tenancy.revoke_invite.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin"
+      ]
+    },
+    "tenancy.set_role.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Change a member's role",
+      "properties": {
+        "actor": {
+          "description": "The member",
+          "type": "string"
+        },
+        "role": {
+          "description": "Their new role",
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "role"
+      ],
+      "title": "tenancy.set_role.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin"
+      ]
     }
   },
   "events": {
+    "auth.email_claimed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "email",
+        "user_id"
+      ],
+      "title": "auth.email_claimed.v1",
+      "type": "object"
+    },
+    "auth.passkey_added.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {},
+        "credential_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential",
+        "credential_id",
+        "name",
+        "user_id"
+      ],
+      "title": "auth.passkey_added.v1",
+      "type": "object"
+    },
+    "auth.passkey_removed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "user_id"
+      ],
+      "title": "auth.passkey_removed.v1",
+      "type": "object"
+    },
+    "auth.passkey_used.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {},
+        "credential_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential",
+        "credential_id",
+        "user_id"
+      ],
+      "title": "auth.passkey_used.v1",
+      "type": "object"
+    },
+    "auth.user_registered.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "email",
+        "user_id"
+      ],
+      "title": "auth.user_registered.v1",
+      "type": "object"
+    },
+    "auth.user_renamed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "user_id"
+      ],
+      "title": "auth.user_renamed.v1",
+      "type": "object"
+    },
     "notes.created.v1": {
       "additionalProperties": false,
       "properties": {
@@ -156,6 +437,167 @@
         "title"
       ],
       "title": "notes.renamed.v1",
+      "type": "object"
+    },
+    "tenancy.created.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "owner"
+      ],
+      "title": "tenancy.created.v1",
+      "type": "object"
+    },
+    "tenancy.invite_accepted.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "invite_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "invite_id"
+      ],
+      "title": "tenancy.invite_accepted.v1",
+      "type": "object"
+    },
+    "tenancy.invite_revoked.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "invite_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "invite_id"
+      ],
+      "title": "tenancy.invite_revoked.v1",
+      "type": "object"
+    },
+    "tenancy.invite_sent.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "expires": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "invite_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "email",
+        "expires",
+        "invite_id",
+        "role"
+      ],
+      "title": "tenancy.invite_sent.v1",
+      "type": "object"
+    },
+    "tenancy.member_added.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "invite_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "role"
+      ],
+      "title": "tenancy.member_added.v1",
+      "type": "object"
+    },
+    "tenancy.member_removed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "left": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actor"
+      ],
+      "title": "tenancy.member_removed.v1",
+      "type": "object"
+    },
+    "tenancy.member_role_changed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "owner",
+            "admin",
+            "member",
+            "viewer"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "role"
+      ],
+      "title": "tenancy.member_role_changed.v1",
+      "type": "object"
+    },
+    "tenancy.renamed.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "tenancy.renamed.v1",
       "type": "object"
     }
   }

@@ -3,8 +3,11 @@
 //
 //	h := kerneltest.Start(t, example.Module())
 //	res := h.Do(t, "notes.create.v1", map[string]any{"title": "hi"})
-//	s := h.Stream(t, "", "example.notes")
+//	s := h.Stream(t, "", "", "example.notes")
 //	msg := s.Next(t)
+//
+// Each Client has its own cookie jar, so a test can play several signed-in users
+// (see auth/authtest). The Harness methods use a default client.
 package kerneltest
 
 import (
@@ -15,7 +18,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,19 +37,48 @@ type Harness struct {
 
 	cancel context.CancelFunc
 	done   chan error
+	def    *Client
+}
+
+// Options configure a harness.
+type Options struct {
+	Dir string            // data directory; empty = a fresh temp dir
+	Env map[string]string // extra APP_* settings
 }
 
 // Start boots a kernel with mods in a fresh data directory and stops it at test end.
 func Start(t testing.TB, mods ...kernel.Module) *Harness {
 	t.Helper()
-	return StartIn(t, t.TempDir(), mods...)
+	return StartWith(t, Options{}, mods...)
 }
 
 // StartIn boots a kernel over an existing data directory (to test restarts).
 func StartIn(t testing.TB, dir string, mods ...kernel.Module) *Harness {
 	t.Helper()
+	return StartWith(t, Options{Dir: dir}, mods...)
+}
+
+// StartWith boots a kernel with options.
+func StartWith(t testing.TB, o Options, mods ...kernel.Module) *Harness {
+	t.Helper()
+	dir := o.Dir
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// localhost, not the IP: browsers and WebAuthn need a domain.
+	base := "http://localhost:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	cfg, err := config.LoadFrom(func(k string) string {
+		if v, ok := o.Env[k]; ok {
+			return v
+		}
 		switch k {
+		case "APP_PUBLIC_URL":
+			return base
 		case "APP_ENV":
 			return "test"
 		case "APP_DATA_DIR":
@@ -57,19 +91,17 @@ func StartIn(t testing.TB, dir string, mods ...kernel.Module) *Harness {
 		return ""
 	})
 	if err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	k, err := kernel.New(cfg, mods...)
 	if err != nil {
-		t.Fatal(err)
-	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &Harness{K: k, URL: "http://" + ln.Addr().String(), Dir: dir, cancel: cancel, done: make(chan error, 1)}
+	h := &Harness{K: k, URL: base, Dir: dir, cancel: cancel, done: make(chan error, 1)}
+	h.def = h.NewClient()
 	go func() { h.done <- k.ServeListener(ctx, ln) }()
 
 	deadline := time.Now().Add(10 * time.Second)
@@ -115,6 +147,54 @@ func (h *Harness) get(t testing.TB, path string) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
+// Client is one browser: a cookie jar, and redirects are reported, not followed.
+type Client struct {
+	H    *Harness
+	HTTP *http.Client
+}
+
+// NewClient returns a client with an empty cookie jar.
+func (h *Harness) NewClient() *Client {
+	jar, _ := cookiejar.New(nil)
+	return &Client{H: h, HTTP: &http.Client{
+		Jar:           jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// Client returns the harness's default client.
+func (h *Harness) Client() *Client { return h.def }
+
+// Do posts a JSON action with the default client.
+func (h *Harness) Do(t testing.TB, name string, payload any, key ...string) Result {
+	t.Helper()
+	return h.def.Do(t, name, payload, key...)
+}
+
+// MustDo is Do that fails the test on a non-200.
+func (h *Harness) MustDo(t testing.TB, name string, payload any) Result {
+	t.Helper()
+	return h.def.MustDo(t, name, payload)
+}
+
+// Form posts an action form with the default client.
+func (h *Harness) Form(t testing.TB, name string, form url.Values, headers ...string) *http.Response {
+	t.Helper()
+	return h.def.Form(t, name, form, headers...)
+}
+
+// Page GETs a path with the default client.
+func (h *Harness) Page(t testing.TB, path string) (int, string) {
+	t.Helper()
+	return h.def.Page(t, path)
+}
+
+// Stream opens /stream with the default client.
+func (h *Harness) Stream(t testing.TB, lastID, query string, channels ...string) *Stream {
+	t.Helper()
+	return h.def.Stream(t, lastID, query, channels...)
+}
+
 // Result is a JSON action response.
 type Result struct {
 	Status    int
@@ -125,18 +205,18 @@ type Result struct {
 }
 
 // Do posts a JSON action. key may be "" for a fresh one.
-func (h *Harness) Do(t testing.TB, name string, payload any, key ...string) Result {
+func (c *Client) Do(t testing.TB, name string, payload any, key ...string) Result {
 	t.Helper()
 	b, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/a/"+name, bytes.NewReader(b))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, c.H.URL+"/a/"+name, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	if len(key) > 0 && key[0] != "" {
 		req.Header.Set("Idempotency-Key", key[0])
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,25 +230,64 @@ func (h *Harness) Do(t testing.TB, name string, payload any, key ...string) Resu
 }
 
 // MustDo is Do that fails the test on a non-200.
-func (h *Harness) MustDo(t testing.TB, name string, payload any) Result {
+func (c *Client) MustDo(t testing.TB, name string, payload any) Result {
 	t.Helper()
-	r := h.Do(t, name, payload)
+	r := c.Do(t, name, payload)
 	if r.Status != http.StatusOK {
 		t.Fatalf("%s: %d %s", name, r.Status, r.Error)
 	}
 	return r
 }
 
-// Form posts form values the way a browser without JavaScript does (no redirects followed).
-func (h *Harness) Form(t testing.TB, name string, form url.Values, headers ...string) *http.Response {
+// Form posts an action form the way a browser without JavaScript does.
+func (c *Client) Form(t testing.TB, name string, form url.Values, headers ...string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/a/"+name, strings.NewReader(form.Encode()))
+	return c.Post(t, "/a/"+name, form, headers...)
+}
+
+// Post posts form values to any path (no redirects followed). The body is closed at
+// test end.
+func (c *Client) Post(t testing.TB, path string, form url.Values, headers ...string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, c.H.URL+path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
-	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Do(req)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+// PostJSON posts a JSON body to any path and returns status and body.
+func (c *Client) PostJSON(t testing.TB, path string, body any) (int, []byte) {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, c.H.URL+path, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
+// Get GETs a path (no redirects followed). The body is closed at test end.
+func (c *Client) Get(t testing.TB, path string, headers ...string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, c.H.URL+path, nil)
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,12 +296,9 @@ func (h *Harness) Form(t testing.TB, name string, form url.Values, headers ...st
 }
 
 // Page GETs a path and returns status and body.
-func (h *Harness) Page(t testing.TB, path string) (int, string) {
+func (c *Client) Page(t testing.TB, path string) (int, string) {
 	t.Helper()
-	resp, err := h.get(t, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := c.Get(t, path)
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
@@ -203,10 +319,10 @@ type Stream struct {
 
 // Stream connects to /stream. lastID sets Last-Event-ID; query adds parameters
 // (e.g. "json=1&after=3").
-func (h *Harness) Stream(t testing.TB, lastID, query string, channels ...string) *Stream {
+func (c *Client) Stream(t testing.TB, lastID, query string, channels ...string) *Stream {
 	t.Helper()
 	q := url.Values{"ch": channels}
-	u := h.URL + "/stream?" + q.Encode()
+	u := c.H.URL + "/stream?" + q.Encode()
 	if query != "" {
 		u += "&" + query
 	}
@@ -215,7 +331,7 @@ func (h *Harness) Stream(t testing.TB, lastID, query string, channels ...string)
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -295,6 +411,25 @@ func (s *Stream) NextEvent(t testing.TB) Msg {
 			}
 		case <-timeout:
 			t.Fatal("timed out waiting for a stream event")
+		}
+	}
+}
+
+// Reset waits for the server to tell this tab to reload (stream.reset) and close.
+func (s *Stream) Reset(t testing.TB) {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case m, ok := <-s.msgs:
+			if !ok {
+				t.Fatal("stream closed without stream.reset")
+			}
+			if m.Event == "stream.reset" {
+				return
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for stream.reset")
 		}
 	}
 }

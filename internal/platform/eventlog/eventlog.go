@@ -100,6 +100,9 @@ func AggregateFilter(tenant string, agg id.ID) string {
 	return Prefix + "." + tenant + "." + agg.String() + ".>"
 }
 
+// EventFilter matches one event type in every tenant.
+func EventFilter(name string) string { return Prefix + ".*.*." + name }
+
 // TenantFilter matches every event of one tenant.
 func TenantFilter(tenant string) string { return Prefix + "." + tenant + ".>" }
 

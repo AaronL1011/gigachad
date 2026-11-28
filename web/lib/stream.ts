@@ -3,7 +3,9 @@
  * with Last-Event-ID, and unnamed messages morph HTML partials into the page. This
  * module adds the rest:
  *
- *  - `stream.reset` (the gap since we left is too old to replay): reload the page.
+ *  - `stream.reset`: reload the page. Sent when the gap since we left is too old to
+ *    replay, and when the viewer's access changed (signed out, switched tenant,
+ *    removed, new role).
  *  - Typed access to named JSON events for web components:
  *
  *      on("notes.created.v1", (e) => console.log(e.data.title), { signal });
@@ -58,4 +60,29 @@ export function installStream(): void {
   on("htmx:sse:close", false);
   window.addEventListener("offline", () => setState(derive()));
   window.addEventListener("online", () => setState(derive()));
+
+  // Leaving the page: end streams cleanly. Otherwise the browser kills the fetch
+  // mid-read, the extension retries, and htmx logs a network error on every
+  // navigation. A detached element is the extension's signal to stop for good;
+  // aborting then ends the current read. This reaches into the extension's
+  // per-element state (pinned vendor version, see web/vendor/htmx/VERSION).
+  let ended = false;
+  window.addEventListener("pagehide", () => {
+    for (const el of document.querySelectorAll("[hx-sse\\:connect]")) {
+      const sse = (el as SSEElement)._htmx?.sse;
+      el.remove();
+      ended = true;
+      sse?.abortController?.abort();
+      void sse?.reader?.cancel?.().catch(() => {});
+    }
+  });
+  // The back/forward cache restored a page whose stream was ended: reload for a
+  // fresh snapshot and cursor.
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted && ended) location.reload();
+  });
+}
+
+interface SSEElement extends Element {
+  _htmx?: { sse?: { abortController?: AbortController; reader?: { cancel?: () => Promise<void> } } };
 }

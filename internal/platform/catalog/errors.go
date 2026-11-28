@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
@@ -18,6 +19,7 @@ const (
 	CodeForbidden    Code = "forbidden"
 	CodeUnauthorized Code = "unauthorized"
 	CodeConflict     Code = "conflict"
+	CodeTooMany      Code = "too_many"
 	CodeUnavailable  Code = "unavailable"
 	CodeInternal     Code = "internal"
 )
@@ -27,6 +29,8 @@ type Error struct {
 	Code    Code              `json:"code"`
 	Message string            `json:"message"`
 	Fields  map[string]string `json:"fields,omitempty"`
+	// RetryAfter (seconds) tells a rate-limited caller when to try again.
+	RetryAfter int `json:"retry_after,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -39,6 +43,12 @@ func (e *Error) Error() string {
 		b.WriteString("; " + k + ": " + v)
 	}
 	return b.String()
+}
+
+// TooMany is a rate-limit rejection; retry is how long until the caller may try again.
+func TooMany(retry time.Duration) *Error {
+	secs := max(1, int((retry+time.Second-1)/time.Second))
+	return &Error{Code: CodeTooMany, Message: "too many attempts, try again shortly", RetryAfter: secs}
 }
 
 // Status maps the code to an HTTP status.
@@ -54,6 +64,8 @@ func (e *Error) Status() int {
 		return http.StatusUnauthorized
 	case CodeConflict:
 		return http.StatusConflict
+	case CodeTooMany:
+		return http.StatusTooManyRequests
 	case CodeUnavailable:
 		return http.StatusServiceUnavailable
 	}

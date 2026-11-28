@@ -10,6 +10,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/app/example/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
 
 // Deciders are plain functions: given state, when an action runs, then these events
@@ -40,7 +41,7 @@ func run[A any](t *testing.T, state fakeReader, fn func(*handlers) catalog.Handl
 	c := catalog.New()
 	h := &handlers{q: state}
 	register(c, h)
-	cmd := catalog.NewCmd(c, id.New(), "test", "tester", "t1", time.Now())
+	cmd := catalog.NewCmd(c, id.New(), "test", identity.Principal{Actor: "tester", Tenant: "t1", Role: identity.Member}, time.Now())
 	err := fn(h)(t.Context(), cmd, a)
 	if err == nil {
 		err = cmd.Err()

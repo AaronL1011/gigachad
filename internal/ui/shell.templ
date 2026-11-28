@@ -10,7 +10,12 @@ templ Shell(title string) {
 						<img src={ Asset(ctx, "root/icon.svg") } alt="" width="22" height="22"/>
 						bootstrap
 					</a>
-					<connection-status>Online</connection-status>
+					<nav class="cluster shell-nav" aria-label="Account">
+						<connection-status>Online</connection-status>
+						for _, item := range EnvFrom(ctx).Header {
+							@item
+						}
+					</nav>
 				</div>
 			</header>
 			<main class="shell-main center" id="main">

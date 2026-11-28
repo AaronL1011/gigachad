@@ -35,6 +35,19 @@ type Config struct {
 	WebDir          string        // dev only: serve assets from disk instead of the embedded FS
 	LogLevel        slog.Level    // debug | info | warn | error
 	ShutdownTimeout time.Duration // graceful-shutdown budget
+
+	getenv func(string) string
+}
+
+// Get returns a raw setting by name, or def. Modules use it for their own settings
+// (for example APP_SMTP_URL), so batteries own their configuration.
+func (c Config) Get(key, def string) string {
+	if c.getenv != nil {
+		if v := strings.TrimSpace(c.getenv(key)); v != "" {
+			return v
+		}
+	}
+	return def
 }
 
 // Dev reports whether this is a development build/run.
@@ -63,6 +76,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		WebDir:  get("APP_WEB_DIR", "web/dist"),
 		NATSURL: get("APP_NATS_URL", ""),
 		Node:    get("APP_NODE", hostname()),
+		getenv:  getenv,
 	}
 
 	switch c.Env {

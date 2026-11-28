@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
 
 // Cmd is the handler's view of one action execution. It carries who and where, and it
@@ -16,6 +17,7 @@ type Cmd struct {
 	ActionName string
 	Actor      string
 	Tenant     string
+	Role       identity.Role // the actor's role in Tenant (identity.System for trusted code)
 	Now        time.Time
 
 	cat     *Catalog
@@ -33,9 +35,9 @@ type Pending struct {
 }
 
 // NewCmd creates a Cmd. The dispatcher uses it, and so do handler tests.
-func NewCmd(c *Catalog, actionID id.ID, actionName, actor, tenant string, now time.Time) *Cmd {
+func NewCmd(c *Catalog, actionID id.ID, actionName string, who identity.Principal, now time.Time) *Cmd {
 	return &Cmd{
-		ActionID: actionID, ActionName: actionName, Actor: actor, Tenant: tenant, Now: now,
+		ActionID: actionID, ActionName: actionName, Actor: who.Actor, Tenant: who.Tenant, Role: who.Role, Now: now,
 		cat: c, expects: map[id.ID]uint64{},
 	}
 }

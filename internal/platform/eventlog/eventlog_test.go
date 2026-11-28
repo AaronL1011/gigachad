@@ -9,6 +9,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
 
 type Happened struct {
@@ -32,7 +33,7 @@ func open(t *testing.T) (*eventlog.Log, *catalog.Catalog) {
 }
 
 func cmd(c *catalog.Catalog) *catalog.Cmd {
-	return catalog.NewCmd(c, id.New(), "test.do.v1", "me", "t1", time.Now())
+	return catalog.NewCmd(c, id.New(), "test.do.v1", identity.Principal{Actor: "me", Tenant: "t1"}, time.Now())
 }
 
 func TestExpectNewAndVersion(t *testing.T) {

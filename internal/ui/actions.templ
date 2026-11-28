@@ -39,3 +39,14 @@ func streamURL(cursor uint64, channels []string) string {
 	q := url.Values{"ch": channels, "after": {strconv.FormatUint(cursor, 10)}}
 	return "/stream?" + q.Encode()
 }
+
+// ActionPost is a plain (non-htmx) action form: the page reloads at next after the
+// change commits, or shows the error page. Use it on settings-style pages where a
+// fresh render is simpler than live partials.
+templ ActionPost(action, next string, attrs templ.Attributes) {
+	<form method="post" action={ templ.SafeURL("/a/" + action) } { attrs... }>
+		<input type="hidden" name="_key" value={ id.New().String() }/>
+		<input type="hidden" name="_next" value={ next }/>
+		{ children... }
+	</form>
+}

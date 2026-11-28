@@ -5,14 +5,22 @@ package ui
 import (
 	"context"
 	"net/http"
+	"net/url"
+
+	"github.com/a-h/templ"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/assets"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
 
 // Env is what every template may need from its surroundings.
 type Env struct {
 	Assets *assets.Assets
 	Dev    bool
+	// Header holds items modules add to the shell header (account menu, tenant switcher).
+	Header []templ.Component
+	// SignIn is the sign-in page's path, or "" when the app has no sign-in.
+	SignIn string
 }
 
 type envKey struct{}
@@ -45,5 +53,23 @@ func Asset(ctx context.Context, name string) string {
 	return assets.Prefix + name
 }
 
+// SignInURL returns the sign-in page that returns to next, or "" without sign-in.
+func SignInURL(ctx context.Context, next string) string {
+	p := EnvFrom(ctx).SignIn
+	if p == "" {
+		return ""
+	}
+	if next == "" || next == "/" {
+		return p
+	}
+	return p + "?" + url.Values{"next": {next}}.Encode()
+}
+
 // IsDev reports whether templates should include development helpers.
 func IsDev(ctx context.Context) bool { return EnvFrom(ctx).Dev }
+
+// viewerRole is the request principal's role, for role-dependent CSS (D11).
+func viewerRole(ctx context.Context) string {
+	p, _ := identity.From(ctx)
+	return string(p.Role)
+}

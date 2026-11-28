@@ -11,7 +11,12 @@
 //
 //	func Module() kernel.Module
 //
-// Removing a feature means deleting its line in cmd/app/main.go and its folder.
+// Removing a feature means deleting its line in internal/app/app.go and its folder.
+//
+// Batteries plug into ports: fields with working defaults that a battery replaces
+// during Register (Identify, Scope, Users, Mailer, Limiter, SignInPath, NoTenantPath).
+// Code that needs a capability reads the port when it runs, never at registration,
+// so module order doesn't matter and removing a battery falls back to the default.
 package kernel
 
 import (
@@ -21,10 +26,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -40,11 +48,20 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/mail"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/presence"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/reactor"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/stream"
 	"github.com/aaronl1011/bootstrap-template/internal/ui"
 	"github.com/aaronl1011/bootstrap-template/web"
+
+	"github.com/a-h/templ"
 )
+
+// Scoper refines an identified principal's tenant and role (the tenancy battery).
+type Scoper func(r *http.Request, p identity.Principal) (identity.Principal, error)
 
 // Module is a unit of functionality that registers routes, actions, events, jobs…
 type Module interface {
@@ -73,9 +90,17 @@ type Kernel struct {
 	Projector *projection.Projector // event log → DB
 	Stream    *stream.Hub           // DB commits → browsers
 	Actions   *action.Dispatcher    // the one way to change state
+	Reactors  *reactor.Set          // events → side effects, once per cluster
+	Presence  *presence.Tracker     // who has a live stream open, cluster-wide (set by Start)
 
-	// Identify resolves the acting principal of a request. Auth modules replace it.
-	Identify identity.Resolver
+	// Ports (see the package doc).
+	Identify     identity.Resolver  // who is asking; default: everyone is one anonymous owner
+	Scope        Scoper             // which tenant and role a signed-in actor acts in (nil = as identified)
+	Users        identity.Directory // who an actor is; default: known only by ID
+	Mailer       mail.Mailer        // default: logs and drops
+	Limiter      limit.Limiter      // default: unlimited
+	SignInPath   string             // where signed-out visitors go ("" = answer 401)
+	NoTenantPath string             // where users without a tenant go ("" = answer 403)
 
 	// Available after Start.
 	Bus    *bus.Bus
@@ -85,6 +110,11 @@ type Kernel struct {
 	ready    atomic.Bool
 	started  bool
 	stopCore context.CancelFunc
+	header   []headerItem
+	use      []httpx.Middleware
+	env      ui.Env
+	envOnce  sync.Once
+	onStart  []func(context.Context) error
 	onStop   []func(context.Context) error
 	workers  []func(context.Context)
 	modules  []string
@@ -100,6 +130,56 @@ func (k *Kernel) Handle(pattern string, h http.Handler) { k.mux.Handle(pattern, 
 
 // HandleFunc registers a route handler function.
 func (k *Kernel) HandleFunc(pattern string, h http.HandlerFunc) { k.mux.Handle(pattern, h) }
+
+// OnStart registers a startup hook. Hooks run in registration order once the bus and
+// event log are up (k.Bus, k.Events), before projections start and before serving.
+// Use them for I/O a module needs, such as creating KV buckets.
+func (k *Kernel) OnStart(fn func(context.Context) error) { k.onStart = append(k.onStart, fn) }
+
+type headerItem struct {
+	order int
+	c     templ.Component
+}
+
+// AddHeader adds an item to the shell header. Lower order renders first.
+func (k *Kernel) AddHeader(order int, c templ.Component) {
+	k.header = append(k.header, headerItem{order, c})
+}
+
+// RequireUser guards a page for signed-in users (a tenant is optional).
+func (k *Kernel) RequireUser(h http.Handler) http.Handler { return k.require(h, false) }
+
+// RequireMember guards a page for signed-in members of a tenant. Visitors are sent
+// to SignInPath, users without a tenant to NoTenantPath, each returning here after.
+func (k *Kernel) RequireMember(h http.Handler) http.Handler { return k.require(h, true) }
+
+func (k *Kernel) require(h http.Handler, tenant bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := identity.From(r.Context())
+		next := r.URL.RequestURI()
+		switch {
+		case !p.Authenticated():
+			if u := ui.SignInURL(r.Context(), next); u != "" {
+				http.Redirect(w, r, u, http.StatusSeeOther)
+				return
+			}
+			httpx.Render(w, r, http.StatusUnauthorized, ui.ActionErrorPage(&catalog.Error{Code: catalog.CodeUnauthorized, Message: "Sign in to continue."}, "/"))
+			return
+		case tenant && !p.InTenant():
+			if k.NoTenantPath != "" {
+				http.Redirect(w, r, k.NoTenantPath+"?next="+url.QueryEscape(next), http.StatusSeeOther)
+				return
+			}
+			httpx.Render(w, r, http.StatusForbidden, ui.ActionErrorPage(catalog.Forbidden("You're not a member here."), "/"))
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// Use adds middleware around every route. It runs after the request's principal is
+// resolved, in registration order (the first added is outermost).
+func (k *Kernel) Use(mw httpx.Middleware) { k.use = append(k.use, mw) }
 
 // OnStop registers a shutdown hook. Hooks run in reverse registration order.
 func (k *Kernel) OnStop(fn func(context.Context) error) { k.onStop = append(k.onStop, fn) }
@@ -159,10 +239,13 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 		Log:      newLogger(cfg),
 		BootID:   fmt.Sprintf("%x", time.Now().UnixNano()),
 		Identify: identity.Anonymous,
+		Users:    identity.Nobody{},
+		Limiter:  limit.Unlimited{},
 		mux:      http.NewServeMux(),
 		draining: make(chan struct{}),
 	}
 	slog.SetDefault(k.Log)
+	k.Mailer = mail.Log{Logger: k.Log}
 
 	database, err := db.Open(filepath.Join(cfg.DataDir, "app.db"))
 	if err != nil {
@@ -174,6 +257,7 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	k.Projector = projection.New(k.Catalog, k.DB, k.Log)
 	k.Stream = stream.New(k.Catalog, k.Projector, k.Log)
 	k.Actions = action.New(k.Catalog, k.DB, k.Projector, k.Log)
+	k.Reactors = reactor.New(k.Catalog, k.Projector, k.Log)
 
 	var a *assets.Assets
 	dist := web.Dist()
@@ -208,8 +292,9 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	k.Stream.BaseContext = func() context.Context { return ui.ContextWithEnv(context.Background(), k.uiEnv()) }
 	k.Handle("POST "+action.Path+"{name}", action.Handler(k.Actions, action.Views{
 		Error: ui.ActionError, ErrorPage: ui.ActionErrorPage,
+		SignIn: func(r *http.Request, back string) string { return ui.SignInURL(r.Context(), back) },
 	}, k.Log))
-	k.Handle("GET "+stream.Path, k.Stream.Handler(k.draining))
+	k.Handle("GET "+stream.Path, k.Stream.Handler(k.draining, k.Resolve))
 
 	for _, m := range mods {
 		if err := m.Register(k); err != nil {
@@ -222,7 +307,7 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 
 // Handler returns the fully wrapped root handler.
 func (k *Kernel) Handler() http.Handler {
-	return httpx.Chain(k.mux,
+	mw := []httpx.Middleware{
 		httpx.WithRecover(k.Log),
 		httpx.WithRequestID(),
 		httpx.WithLogging(k.Log),
@@ -232,19 +317,43 @@ func (k *Kernel) Handler() http.Handler {
 		withSpeculationRules(k.Assets),
 		ui.WithEnv(k.uiEnv()),
 		k.withIdentity(),
-	)
+	}
+	return httpx.Chain(k.mux, append(mw, k.use...)...)
 }
 
-func (k *Kernel) uiEnv() ui.Env { return ui.Env{Assets: k.Assets, Dev: k.Config.Dev()} }
+// uiEnv is computed once, after every module has registered.
+func (k *Kernel) uiEnv() ui.Env {
+	k.envOnce.Do(func() {
+		items := slices.Clone(k.header)
+		slices.SortStableFunc(items, func(a, b headerItem) int { return a.order - b.order })
+		k.env = ui.Env{Assets: k.Assets, Dev: k.Config.Dev(), SignIn: k.SignInPath}
+		for _, it := range items {
+			k.env.Header = append(k.env.Header, it.c)
+		}
+	})
+	return k.env
+}
+
+// Resolve determines a request's principal through the Identify and Scope ports.
+func (k *Kernel) Resolve(r *http.Request) (identity.Principal, error) {
+	p, err := k.Identify(r)
+	if err != nil || !p.Authenticated() || k.Scope == nil {
+		return p, err
+	}
+	return k.Scope(r, p)
+}
 
 // withIdentity attaches the request's principal. Failure leaves it unset, and
 // handlers that need it answer 401.
 func (k *Kernel) withIdentity() httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if p, err := k.Identify(r); err == nil {
-				r = r.WithContext(identity.With(r.Context(), p))
+			p, err := k.Resolve(r)
+			if err != nil {
+				k.Log.WarnContext(r.Context(), "identify", "err", err)
+				p = identity.Principal{} // treat as a visitor
 			}
+			r = r.WithContext(identity.With(r.Context(), p))
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -276,17 +385,29 @@ func (k *Kernel) Start(ctx context.Context) error {
 	}
 	k.Events = el
 	k.Actions.Attach(el)
+	k.Actions.Limiter = k.Limiter
+	for _, fn := range k.onStart {
+		if err := fn(ctx); err != nil {
+			return errors.Join(err, b.Close(ctx))
+		}
+	}
 
 	core, stop := context.WithCancel(context.Background())
 	k.stopCore = stop
-	if err := k.Stream.Start(core, el); err != nil {
-		stop()
-		return errors.Join(err, b.Close(ctx))
+	fail := func(err error) error { stop(); return errors.Join(err, b.Close(ctx)) }
+	if err := k.Stream.Start(core, el, b.Conn); err != nil {
+		return fail(err)
 	}
 	if err := k.Projector.Start(core, el); err != nil {
-		stop()
-		return errors.Join(err, b.Close(ctx))
+		return fail(err)
 	}
+	if err := k.Reactors.Start(core, el); err != nil {
+		return fail(err)
+	}
+	if k.Presence, err = presence.Start(core, b.JS, k.Config.Node, k.Log, k.Stream.Present); err != nil {
+		return fail(err)
+	}
+	k.Stream.OnOpen = k.Presence.Touch
 	k.started = true
 	return nil
 }

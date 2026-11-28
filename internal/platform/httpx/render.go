@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/a-h/templ"
 )
@@ -33,4 +34,13 @@ func Render(w http.ResponseWriter, r *http.Request, status int, c templ.Componen
 func Error(w http.ResponseWriter, r *http.Request, err error) {
 	slog.ErrorContext(r.Context(), "request failed", "err", err, "req", RequestID(r.Context()), "path", r.URL.Path)
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+}
+
+// SafeNext returns next if it's a path on this site, and fallback otherwise, so a
+// "return to" parameter can't become an open redirect.
+func SafeNext(next, fallback string) string {
+	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") && !strings.HasPrefix(next, "/\\") {
+		return next
+	}
+	return fallback
 }

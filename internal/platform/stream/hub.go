@@ -8,6 +8,11 @@
 // outlives the ring, it's replayed from the event log. If it's too old even for that,
 // the client is told to reload (stream.reset).
 //
+// Connections belong to a principal. When what someone may see changes (sign-out,
+// a tenant switch, a role change, removal from a tenant), Reset tells their open
+// tabs to reload, on every node. Each connection also re-resolves its principal
+// periodically, which bounds staleness for changes nobody announced (expiry).
+//
 // Modules declare channels and how events render on them:
 //
 //	stream.On(k.Stream, "notes", func(ctx context.Context, e catalog.Event[NoteCreated]) templ.Component {
@@ -27,9 +32,11 @@ import (
 	"sync"
 
 	"github.com/a-h/templ"
+	"github.com/nats-io/nats.go"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
 )
 
@@ -65,6 +72,8 @@ type Hub struct {
 
 	// BaseContext is the context renderers run with (e.g. carrying the UI Env).
 	BaseContext func() context.Context
+	// OnOpen, if set, runs when a stream opens (the kernel uses it for presence).
+	OnOpen func(context.Context, identity.Principal)
 
 	regs      []renderReg
 	renderers map[string][]renderReg // event name → renderers
@@ -73,6 +82,10 @@ type Hub struct {
 	inMu    sync.Mutex
 	inbox   [][]catalog.Envelope
 	inReady chan struct{}
+
+	nc     *nats.Conn
+	connMu sync.Mutex
+	conns  map[*conn]struct{}
 
 	mu      sync.Mutex
 	ring    []*frame // ascending seq
@@ -88,6 +101,7 @@ func New(c *catalog.Catalog, p *projection.Projector, log *slog.Logger) *Hub {
 		cat: c, proj: p, log: log.With("component", "stream"),
 		BaseContext: context.Background,
 		channels:    map[string]bool{},
+		conns:       map[*conn]struct{}{},
 		inReady:     make(chan struct{}, 1),
 		changed:     make(chan struct{}),
 	}
@@ -119,9 +133,23 @@ func On[E any](h *Hub, channel string, fn func(ctx context.Context, e catalog.Ev
 // HasChannel reports whether a channel is declared.
 func (h *Hub) HasChannel(name string) bool { return h.channels[name] }
 
-// Start resolves renderers and begins rendering. ctx bounds the hub's lifetime.
-func (h *Hub) Start(ctx context.Context, el *eventlog.Log) error {
+// Start resolves renderers and begins rendering. ctx bounds the hub's lifetime. nc,
+// if set, carries resets between nodes.
+func (h *Hub) Start(ctx context.Context, el *eventlog.Log, nc *nats.Conn) error {
 	h.el = el
+	if nc != nil {
+		sub, err := nc.Subscribe(resetSubject, func(m *nats.Msg) {
+			var sel Selector
+			if json.Unmarshal(m.Data, &sel) == nil {
+				h.ResetLocal(sel)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("stream: reset subscription: %w", err)
+		}
+		h.nc = nc
+		go func() { <-ctx.Done(); _ = sub.Unsubscribe() }()
+	}
 	h.renderers = map[string][]renderReg{}
 	for _, r := range h.regs {
 		def, ok := h.cat.EventFor(r.typ)
@@ -132,6 +160,93 @@ func (h *Hub) Start(ctx context.Context, el *eventlog.Log) error {
 	}
 	go h.run(ctx)
 	return nil
+}
+
+// resetSubject carries cluster-wide resets (core NATS, not the event log).
+const resetSubject = "app.stream.reset"
+
+// Selector picks connections by principal. Empty fields match anything, but at least
+// one must be set.
+type Selector struct {
+	Tenant  string `json:"tenant,omitempty"`
+	Actor   string `json:"actor,omitempty"`
+	Session string `json:"session,omitempty"`
+}
+
+func (s Selector) matches(p identity.Principal) bool {
+	if s == (Selector{}) {
+		return false
+	}
+	return (s.Tenant == "" || s.Tenant == p.Tenant) &&
+		(s.Actor == "" || s.Actor == p.Actor) &&
+		(s.Session == "" || s.Session == p.Session)
+}
+
+// conn is one open stream.
+type conn struct {
+	who   identity.Principal
+	once  sync.Once
+	reset chan struct{}
+}
+
+func (c *conn) kick() { c.once.Do(func() { close(c.reset) }) }
+
+// Reset tells matching connections on every node to reload.
+func (h *Hub) Reset(sel Selector) {
+	h.ResetLocal(sel)
+	if h.nc != nil {
+		b, _ := json.Marshal(sel)
+		if err := h.nc.Publish(resetSubject, b); err != nil {
+			h.log.Warn("reset broadcast failed", "err", err)
+		}
+	}
+}
+
+// ResetLocal tells matching connections on this node to reload. Use it from
+// projection.AfterCommit hooks, which already run on every node.
+func (h *Hub) ResetLocal(sel Selector) {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	for c := range h.conns {
+		if sel.matches(c.who) {
+			c.kick()
+		}
+	}
+}
+
+func (h *Hub) track(who identity.Principal) (*conn, func()) {
+	c := &conn{who: who, reset: make(chan struct{})}
+	h.connMu.Lock()
+	h.conns[c] = struct{}{}
+	h.connMu.Unlock()
+	return c, func() {
+		h.connMu.Lock()
+		delete(h.conns, c)
+		h.connMu.Unlock()
+	}
+}
+
+// Conns returns the number of open streams on this node.
+func (h *Hub) Conns() int {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	return len(h.conns)
+}
+
+// Present returns who has a stream open on this node, once per tenant and actor.
+func (h *Hub) Present() []identity.Principal {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	seen := map[[2]string]bool{}
+	var out []identity.Principal
+	for c := range h.conns {
+		k := [2]string{c.who.Tenant, c.who.Actor}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, c.who)
+		}
+	}
+	return out
 }
 
 // enqueue is the projector callback. It must not block.

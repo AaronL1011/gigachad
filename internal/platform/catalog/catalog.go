@@ -6,6 +6,13 @@
 //
 //	catalog.DefineAction(c, "notes.create.v1", createNote, catalog.Doc("Create a note"))
 //	catalog.DefineEvent[NoteCreated](c, "notes.created.v1")
+//
+// Authorization is declared beside the action it guards. Without a policy an action
+// needs a signed-in principal with a writing role (owner, admin or member):
+//
+//	catalog.DefineAction(c, "tenancy.invite.v1", invite, catalog.Allow(identity.Owner, identity.Admin))
+//	catalog.DefineAction(c, "auth.register.v1", register, catalog.Internal())
+//	catalog.DefineAction(c, "notes.create.v1", create, catalog.RateLimit(60, time.Minute))
 package catalog
 
 import (
@@ -16,7 +23,12 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"time"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
 )
 
 // Handler decides what an action means. It reads whatever state it needs, declares
@@ -33,13 +45,43 @@ type ActionDef struct {
 	Doc  string
 	Type reflect.Type
 
+	// Roles may run the action (identity.Writers unless declared with Allow).
+	Roles []identity.Role
+	// Internal actions run only for the in-process system principal: they aren't
+	// routable over HTTP and aren't offered to agents.
+	Internal bool
+	// Limit, if set, rate-limits the action per actor.
+	Limit *limit.Rate
+
 	decode func([]byte) (any, error)
+	check  func(any) (any, error)
 	handle func(context.Context, *Cmd, any) error
 }
 
 // Decode parses and validates a JSON payload into the action's struct. Unknown fields
 // are rejected, because the wire contract is strict.
 func (d *ActionDef) Decode(payload []byte) (any, error) { return d.decode(payload) }
+
+// Check validates an already-typed action value (in-process dispatch).
+func (d *ActionDef) Check(v any) (any, error) { return d.check(v) }
+
+// Authorize reports whether p may run the action. It doesn't reveal internal
+// actions: to anyone but the system they don't exist.
+func (d *ActionDef) Authorize(p identity.Principal) error {
+	switch {
+	case p.Role == identity.System:
+		return nil
+	case d.Internal:
+		return NotFound("unknown action " + d.Name)
+	case !p.Authenticated():
+		return &Error{Code: CodeUnauthorized, Message: "sign in to continue"}
+	case !p.InTenant():
+		return Forbidden("join or create a workspace first")
+	case !slices.Contains(d.Roles, p.Role):
+		return Forbidden("a " + string(p.Role) + " can't do that here")
+	}
+	return nil
+}
 
 // Handle runs the handler with a value from Decode.
 func (d *ActionDef) Handle(ctx context.Context, c *Cmd, v any) error { return d.handle(ctx, c, v) }
@@ -54,22 +96,42 @@ type EventDef struct {
 // Option configures a registration.
 type Option func(*options)
 
-type options struct{ doc string }
+type options struct {
+	doc      string
+	roles    []identity.Role
+	internal bool
+	limit    *limit.Rate
+}
 
 // Doc attaches a human (and agent) readable description.
 func Doc(s string) Option { return func(o *options) { o.doc = s } }
 
+// Allow restricts an action to principals with one of roles.
+func Allow(roles ...identity.Role) Option { return func(o *options) { o.roles = roles } }
+
+// Internal makes an action callable only by trusted in-process code.
+func Internal() Option { return func(o *options) { o.internal = true } }
+
+// RateLimit allows each actor n runs of the action per period (bursts up to n).
+func RateLimit(n int, per time.Duration) Option {
+	return func(o *options) { r := limit.Per(n, per); o.limit = &r }
+}
+
 // Catalog holds every registered action and event.
 type Catalog struct {
-	mu      sync.RWMutex
-	actions map[string]*ActionDef
-	events  map[string]*EventDef
-	byType  map[reflect.Type]*EventDef
+	mu       sync.RWMutex
+	actions  map[string]*ActionDef
+	events   map[string]*EventDef
+	byType   map[reflect.Type]*EventDef
+	byAction map[reflect.Type]*ActionDef
 }
 
 // New returns an empty catalog.
 func New() *Catalog {
-	return &Catalog{actions: map[string]*ActionDef{}, events: map[string]*EventDef{}, byType: map[reflect.Type]*EventDef{}}
+	return &Catalog{
+		actions: map[string]*ActionDef{}, events: map[string]*EventDef{},
+		byType: map[reflect.Type]*EventDef{}, byAction: map[reflect.Type]*ActionDef{},
+	}
 }
 
 // nameRe enforces versioned, dotted, lower-case names: domain.verb.vN.
@@ -81,8 +143,22 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 	t := reflect.TypeFor[A]()
 	mustStruct(t, name)
 	o := apply(opts)
+	roles := o.roles
+	if roles == nil {
+		roles = identity.Writers
+	}
 	def := &ActionDef{
-		Name: name, Doc: o.doc, Type: t,
+		Name: name, Doc: o.doc, Type: t, Roles: roles, Internal: o.internal, Limit: o.limit,
+		check: func(v any) (any, error) {
+			a, ok := v.(A)
+			if !ok {
+				return nil, fmt.Errorf("catalog: %s takes %s, got %T", name, t, v)
+			}
+			if err := validate(&a); err != nil {
+				return nil, err
+			}
+			return a, nil
+		},
 		decode: func(b []byte) (any, error) {
 			var a A
 			if err := decodeStrict(b, &a); err != nil {
@@ -100,7 +176,11 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 	if _, dup := c.actions[name]; dup {
 		panic(fmt.Sprintf("catalog: action %q registered twice", name))
 	}
+	if prev, dup := c.byAction[t]; dup {
+		panic(fmt.Sprintf("catalog: type %s already registered as %q", t, prev.Name))
+	}
 	c.actions[name] = def
+	c.byAction[t] = def
 }
 
 // DefineEvent registers an event type.
@@ -134,6 +214,14 @@ func (c *Catalog) LookupEvent(name string) (*EventDef, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	d, ok := c.events[name]
+	return d, ok
+}
+
+// ActionFor returns the action registered for a Go type.
+func (c *Catalog) ActionFor(t reflect.Type) (*ActionDef, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	d, ok := c.byAction[t]
 	return d, ok
 }
 
@@ -173,6 +261,12 @@ func sorted[T any](c *Catalog, m map[string]*T) []*T {
 		out[i] = m[k]
 	}
 	return out
+}
+
+// Module returns the domain part of a message name ("notes" for "notes.create.v1").
+func Module(name string) string {
+	m, _, _ := strings.Cut(name, ".")
+	return m
 }
 
 func mustStruct(t reflect.Type, name string) {
