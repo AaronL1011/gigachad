@@ -1,12 +1,8 @@
-# bootstrap-template
+# gigachad bootstrap template
 
 A hyper-minimal, performant, scalable web stack template. Go on the server, hypermedia
 (htmx 4) on the client, vanilla web components where interaction quality demands it, and
 every message a well-known, versioned Go struct.
-
-> **Status:** M0 (skeleton), M1 (core: catalog, event log, projections, streaming), M2
-> (identity and tenancy) and M3 (UI kit, `make new`, browser e2e) are complete.
-> See [PLAN.md](PLAN.md) for the architecture and milestones.
 
 The template ships mechanisms, not product features. Apps are generated from it and own
 their copy. The only domain code here is `internal/app/example`, a small deletable notes
