@@ -73,6 +73,10 @@ func Module() kernel.Module {
 		k.Scope = t.scope
 		k.NoTenantPath = WorkspacesPath
 		k.AddHeader(50, switcher(t))
+		k.AddCommand(ui.Command{Label: "Workspace settings", Href: SettingsPath, Group: "Go to", Keywords: "members invite roles",
+			If: func(p identity.Principal) bool { return p.InTenant() }})
+		k.AddCommand(ui.Command{Label: "Switch workspace", Href: WorkspacesPath, Group: "Go to", Keywords: "tenant new create",
+			If: func(p identity.Principal) bool { return p.Authenticated() }})
 
 		k.Handle("GET "+WorkspacesPath, k.RequireUser(http.HandlerFunc(t.workspacesPage)))
 		k.Handle("POST "+WorkspacesPath, k.RequireUser(http.HandlerFunc(t.create)))

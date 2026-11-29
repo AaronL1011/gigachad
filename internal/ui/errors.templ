@@ -2,18 +2,20 @@ package ui
 
 import "github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 
-// ActionError is the fragment htmx swaps into a form's hx-target when an action fails.
+// ActionError is what htmx gets when an action fails: an error toast. Field errors
+// are also listed (data-field), and the client moves them onto the form's inputs.
 templ ActionError(e *catalog.Error) {
-	<div class="alert" role="alert" data-code={ string(e.Code) }>
-		<p>{ e.Message }</p>
-		if len(e.Fields) > 0 {
-			<ul>
-				for _, f := range sortedFields(e.Fields) {
-					<li data-field={ f.Name }><strong>{ f.Name }</strong> { f.Msg }</li>
-				}
-			</ul>
+	<hx-partial hx-target="#toasts" hx-swap="beforeend">
+		@toastFrame("error") {
+			@errorDetails(e)
 		}
-	</div>
+	</hx-partial>
+}
+
+// ActionSuccess is what htmx gets when an action declared with catalog.Success
+// commits.
+templ ActionSuccess(msg string) {
+	@ToastPartial("success", msg)
 }
 
 // ActionErrorPage is the no-JavaScript fallback for a failed form post.
@@ -22,7 +24,9 @@ templ ActionErrorPage(e *catalog.Error, back string) {
 		<section class="stack prose">
 			<p class="eyebrow">{ string(e.Code) }</p>
 			<h1>That didn’t work.</h1>
-			@ActionError(e)
+			<div class="alert" role="alert" data-code={ string(e.Code) }>
+				@errorDetails(e)
+			</div>
 			<p class="cluster">
 				<a class="btn" href={ templ.SafeURL(back) }>Go back</a>
 				if e.Code == "unauthorized" && SignInURL(ctx, back) != "" {
@@ -30,5 +34,16 @@ templ ActionErrorPage(e *catalog.Error, back string) {
 				}
 			</p>
 		</section>
+	}
+}
+
+templ errorDetails(e *catalog.Error) {
+	<p data-code={ string(e.Code) }>{ e.Message }</p>
+	if len(e.Fields) > 0 {
+		<ul>
+			for _, f := range sortedFields(e.Fields) {
+				<li data-field={ f.Name } data-msg={ f.Msg }><strong>{ f.Name }</strong> { f.Msg }</li>
+			}
+		</ul>
 	}
 }

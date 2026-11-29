@@ -1,0 +1,100 @@
+/**
+ * Form behaviours for action forms (ui.ActionForm), declared with data attributes:
+ *
+ *   data-reset   clear the form after its action succeeds
+ *   data-close   close the enclosing <dialog> after its action succeeds
+ *
+ * Field errors (422) are shown on the inputs they name: the browser's validation
+ * message, plus aria-invalid until the input changes. When every error has an input,
+ * the error toast is skipped. Textareas submit with ⌘/Ctrl+Enter.
+ *
+ * For viewers (<body data-role="viewer">), [data-readonly] controls are made inert:
+ * shown, but not focusable or editable (CSS hides [data-write] ones). The server
+ * refuses their writes regardless.
+ */
+
+interface Ctx {
+  sourceElement: Element;
+  response?: { status: number };
+  text?: string;
+}
+
+type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+export function installForms(): void {
+  readOnly();
+  document.addEventListener("htmx:after:request", (e) => {
+    const { ctx } = (e as CustomEvent<{ ctx: Ctx }>).detail;
+    const form = ctx.sourceElement.closest("form");
+    const status = ctx.response?.status ?? 0;
+    if (!form || status < 200 || status >= 300) return;
+    if (form.hasAttribute("data-reset")) form.reset();
+    if (form.hasAttribute("data-close")) form.closest("dialog")?.close();
+  });
+
+  document.addEventListener("htmx:before:swap", (e) => {
+    const { ctx } = (e as CustomEvent<{ ctx: Ctx }>).detail;
+    const form = ctx.sourceElement.closest("form");
+    if (ctx.response?.status !== 422 || !form || !ctx.text) return;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = ctx.text;
+    const fields = tpl.content.querySelectorAll<HTMLElement>("[data-field]");
+    let shown = 0;
+    let first: Control | undefined;
+    for (const f of fields) {
+      const el = form.elements.namedItem(f.dataset.field ?? "");
+      if (!isControl(el) || el.type === "hidden") continue;
+      el.setCustomValidity(f.dataset.msg ?? "is invalid");
+      el.setAttribute("aria-invalid", "true");
+      first ??= el;
+      shown++;
+    }
+    first?.reportValidity();
+    if (fields.length > 0 && shown === fields.length) e.preventDefault(); // no toast needed
+  });
+
+  const clear = (e: Event): void => {
+    const el = e.target;
+    if (isControl(el) && el.hasAttribute("aria-invalid")) {
+      el.setCustomValidity("");
+      el.removeAttribute("aria-invalid");
+    }
+  };
+  document.addEventListener("input", clear);
+  document.addEventListener("change", clear);
+
+  document.addEventListener("keydown", (e) => {
+    if (
+      e.key === "Enter" &&
+      (e.metaKey || e.ctrlKey) &&
+      e.target instanceof HTMLTextAreaElement &&
+      e.target.form
+    ) {
+      e.preventDefault();
+      e.target.form.requestSubmit();
+    }
+  });
+}
+
+function isControl(el: unknown): el is Control {
+  return (
+    el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
+  );
+}
+
+function readOnly(): void {
+  if (document.body.dataset.role !== "viewer") return;
+  const mark = (root: ParentNode): void => {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-readonly]")) el.inert = true;
+  };
+  mark(document);
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) {
+        if (!(n instanceof HTMLElement)) continue;
+        if (n.matches("[data-readonly]")) n.inert = true;
+        mark(n);
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+}

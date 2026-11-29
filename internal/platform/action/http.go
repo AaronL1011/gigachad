@@ -29,8 +29,11 @@ const MaxBody = 1 << 20
 
 // Views renders action outcomes as HTML.
 type Views struct {
-	// Error renders a fragment for htmx callers (swapped into the form's hx-target).
+	// Error renders a fragment for htmx callers (an error toast).
 	Error func(e *catalog.Error) templ.Component
+	// Success renders a fragment for htmx callers of actions declared with
+	// catalog.Success (a toast).
+	Success func(msg string) templ.Component
 	// ErrorPage renders a full page for plain form posts (no JavaScript).
 	ErrorPage func(e *catalog.Error, back string) templ.Component
 	// SignIn, if set, returns where a signed-out visitor posting a plain form is sent
@@ -40,9 +43,9 @@ type Views struct {
 
 // Handler serves POST /a/{name}. It's content-negotiated:
 //
-//	htmx (HX-Request)   → 200 with an empty body, or an error fragment with 4xx
+//	htmx (HX-Request)   → 200 with an empty body (or a success toast), or an error toast with 4xx
 //	JSON (Accept/body)  → {"action_id","seq","duplicate"} or {"error":{…}}
-//	plain HTML form     → 303 to _next / Referer, or an error page
+//	plain HTML form     → 303 to _next / Referer (with a flash message), or an error page
 //
 // The Idempotency-Key header (or a _key form field) carries the action ID. A repeat
 // returns the original result without re-running the action.
@@ -84,13 +87,18 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
-		switch kind {
-		case kindHTMX:
+		switch {
+		case kind == kindHTMX && def.Success != "" && v.Success != nil:
+			httpx.Render(w, r, http.StatusOK, v.Success(def.Success))
+		case kind == kindHTMX:
 			w.Header().Set("Content-Length", "0")
 			w.WriteHeader(http.StatusOK)
-		case kindJSON:
+		case kind == kindJSON:
 			writeJSON(w, http.StatusOK, map[string]any{"action_id": res.ActionID, "seq": res.Seq, "duplicate": res.Duplicate})
 		default:
+			if def.Success != "" {
+				httpx.SetFlash(w, httpx.Flash{Kind: "success", Text: def.Success})
+			}
 			http.Redirect(w, r, next, http.StatusSeeOther)
 		}
 	})
@@ -105,7 +113,7 @@ const (
 )
 
 func negotiate(r *http.Request) respKind {
-	if r.Header.Get("HX-Request") == "true" {
+	if httpx.IsHTMX(r) {
 		return kindHTMX
 	}
 	if strings.Contains(r.Header.Get("Accept"), "application/json") || isJSON(r) {

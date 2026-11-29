@@ -240,7 +240,9 @@ func (l *Log) Read(ctx context.Context, filter string, from, to uint64) ([]catal
 	}
 	var out []catalog.Envelope
 	for {
-		batch, err := cons.Fetch(256, jetstream.FetchMaxWait(time.Second))
+		// No wait: everything up to `to` is already stored, and a waiting fetch
+		// would idle out its timeout whenever fewer than 256 messages match.
+		batch, err := cons.FetchNoWait(256)
 		if err != nil {
 			return nil, err
 		}

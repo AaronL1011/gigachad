@@ -583,7 +583,7 @@ func settingsPage(t store.GetTenantRow, role identity.Role, members []member, in
 						}
 						return nil
 					})
-					templ_7745c5c3_Err = ui.ActionPost("tenancy.remove_member.v1", SettingsPath, nil).Render(templ.WithChildren(ctx, templ_7745c5c3_Var29), templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = ui.ActionPost("tenancy.remove_member.v1", SettingsPath, templ.Attributes{"hx-confirm": "Remove this member from the workspace?"}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var29), templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -796,7 +796,7 @@ func settingsPage(t store.GetTenantRow, role identity.Role, members []member, in
 				}
 				return nil
 			})
-			templ_7745c5c3_Err = ui.ActionPost("tenancy.leave.v1", WorkspacesPath, nil).Render(templ.WithChildren(ctx, templ_7745c5c3_Var39), templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = ui.ActionPost("tenancy.leave.v1", WorkspacesPath, templ.Attributes{"hx-confirm": "Leave this workspace? You will need a new invite to come back."}).Render(templ.WithChildren(ctx, templ_7745c5c3_Var39), templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

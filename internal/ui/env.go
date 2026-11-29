@@ -21,6 +21,10 @@ type Env struct {
 	Header []templ.Component
 	// SignIn is the sign-in page's path, or "" when the app has no sign-in.
 	SignIn string
+	// Commands are offered in the command palette; Search reports whether any
+	// search provider is registered (see CommandPalette).
+	Commands []Command
+	Search   bool
 }
 
 type envKey struct{}
@@ -51,6 +55,12 @@ func Asset(ctx context.Context, name string) string {
 		return a.URL(name)
 	}
 	return assets.Prefix + name
+}
+
+// HasAsset reports whether a built asset exists (dev.js only exists in dev builds).
+func HasAsset(ctx context.Context, name string) bool {
+	a := EnvFrom(ctx).Assets
+	return a != nil && a.Has(name)
 }
 
 // SignInURL returns the sign-in page that returns to next, or "" without sign-in.

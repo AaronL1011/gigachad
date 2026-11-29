@@ -27,5 +27,6 @@ func Modules() []kernel.Module {
 		// Features.
 		home.Module(),
 		example.Module(), // reference module: delete freely
+		// make new adds modules here.
 	}
 }

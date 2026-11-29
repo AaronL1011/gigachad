@@ -11,6 +11,7 @@ templ Shell(title string) {
 						bootstrap
 					</a>
 					<nav class="cluster shell-nav" aria-label="Account">
+						@CommandPalette()
 						<connection-status>Online</connection-status>
 						for _, item := range EnvFrom(ctx).Header {
 							@item
@@ -19,7 +20,6 @@ templ Shell(title string) {
 				</div>
 			</header>
 			<main class="shell-main center" id="main">
-				<output id="flash" class="flash-outlet" aria-live="polite"></output>
 				{ children... }
 			</main>
 			<footer class="shell-footer">

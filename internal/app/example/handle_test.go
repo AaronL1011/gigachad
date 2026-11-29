@@ -36,6 +36,34 @@ func (f fakeReader) ListDoneNotes(context.Context, string) ([]store.ListDoneNote
 	return out, nil
 }
 
+func (f fakeReader) LastRank(context.Context, string) (string, error) {
+	last := ""
+	for _, n := range f {
+		last = max(last, n.Rank)
+	}
+	return last, nil
+}
+
+func (f fakeReader) FirstRankExcept(_ context.Context, p store.FirstRankExceptParams) (string, error) {
+	first := ""
+	for _, n := range f {
+		if n.ID != p.ID && (first == "" || n.Rank < first) {
+			first = n.Rank
+		}
+	}
+	return first, nil
+}
+
+func (f fakeReader) RankAfterExcept(_ context.Context, p store.RankAfterExceptParams) (string, error) {
+	next := ""
+	for _, n := range f {
+		if n.ID != p.ID && n.Rank > p.Rank && (next == "" || n.Rank < next) {
+			next = n.Rank
+		}
+	}
+	return next, nil
+}
+
 func run[A any](t *testing.T, state fakeReader, fn func(*handlers) catalog.Handler[A], a A) (*catalog.Cmd, error) {
 	t.Helper()
 	c := catalog.New()
@@ -122,5 +150,49 @@ func TestValidation(t *testing.T) {
 	}
 	if _, err := def.Decode([]byte(`{"title":"ok"}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCreateGoesLast(t *testing.T) {
+	a := id.New()
+	cmd, err := run(t, fakeReader{a: {ID: a, Rank: "a3"}}, func(h *handlers) catalog.Handler[CreateNote] { return h.create }, CreateNote{Title: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := cmd.Events()[0].Data.(NoteCreated); e.Rank <= "a3" {
+		t.Fatalf("rank %q isn't after a3", e.Rank)
+	}
+}
+
+func TestMoveRanksBetweenNeighbours(t *testing.T) {
+	a, b, c := id.New(), id.New(), id.New()
+	state := fakeReader{
+		a: {ID: a, Rank: "a0", Version: 1},
+		b: {ID: b, Rank: "a1", Version: 2},
+		c: {ID: c, Rank: "a2", Version: 3},
+	}
+	move := func(h *handlers) catalog.Handler[MoveNote] { return h.move }
+
+	cmd, err := run(t, state, move, MoveNote{NoteID: c, After: a}) // c between a and b
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := cmd.Events()[0].Data.(NoteMoved)
+	if e.Rank <= "a0" || e.Rank >= "a1" || cmd.Expectations()[c] != 3 {
+		t.Fatalf("moved to %q, expects %v", e.Rank, cmd.Expectations())
+	}
+
+	cmd, _ = run(t, state, move, MoveNote{NoteID: c}) // c first
+	if e := cmd.Events()[0].Data.(NoteMoved); e.Rank >= "a0" {
+		t.Fatalf("first = %q", e.Rank)
+	}
+
+	cmd, _ = run(t, state, move, MoveNote{NoteID: b, After: a}) // already there
+	if len(cmd.Events()) != 0 {
+		t.Fatalf("no-op move emitted %+v", cmd.Events())
+	}
+
+	if _, err := run(t, state, move, MoveNote{NoteID: c, After: id.New()}); catalog.AsError(err).Code != catalog.CodeNotFound {
+		t.Fatalf("unknown neighbour: %v", err)
 	}
 }

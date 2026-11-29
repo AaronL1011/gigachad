@@ -4,8 +4,8 @@ A hyper-minimal, performant, scalable web stack template. Go on the server, hype
 (htmx 4) on the client, vanilla web components where interaction quality demands it, and
 every message a well-known, versioned Go struct.
 
-> **Status:** M0 (skeleton), M1 (core: catalog, event log, projections, streaming) and M2
-> (identity and tenancy) are complete.
+> **Status:** M0 (skeleton), M1 (core: catalog, event log, projections, streaming), M2
+> (identity and tenancy) and M3 (UI kit, `make new`, browser e2e) are complete.
 > See [PLAN.md](PLAN.md) for the architecture and milestones.
 
 The template ships mechanisms, not product features. Apps are generated from it and own
@@ -61,9 +61,31 @@ Two kernel ports, each filled by a removable battery:
 Without `auth`, everyone is one anonymous owner. Without `tenancy`, every user shares
 the default tenant. Presence (`k.Presence.Online(ctx, tenant)`) works either way.
 
+## UI kit
+
+Server-rendered markup plus a few vanilla custom elements, all CSP-strict (no inline
+script or style). Each works without JavaScript in its basic form.
+
+| Piece | Use |
+|-------|-----|
+| `ui.ActionForm(action, attrs)` | in-place action post. `data-reset`, `data-close`, `hx-confirm="…"` (a dialog), ⌘/Ctrl+Enter in textareas; field errors land on their inputs |
+| toasts | errors and `catalog.Success("…")` messages arrive as toasts (a flash after a no-JS post); `ui.ToastPartial` from a stream; `toast()` from script |
+| `ui.Dialog`, `ui.Modal`, `ui.OpenModal(href)` | a server-rendered dialog over the page, or a page of its own without JS |
+| command palette | ⌘K / Ctrl+K: `k.AddCommand` (places, filtered by role), `[data-command]` controls on the page, `k.AddSearch` providers |
+| `data-hotkey="n"` | single-key shortcuts (ignored while typing or in a dialog) |
+| `<sortable-list action=…>` | drag or keyboard reordering, saved as a fractional rank (`internal/platform/rank`), optimistic with rollback |
+
+Viewers get `data-write` controls hidden and `data-readonly` ones inert.
+
 ## Writing a module
 
-Copy `internal/app/example`:
+```sh
+make new name=projects   # → internal/app/projects, wired in, generated and tested in seconds
+```
+
+It writes a live list module (create, rename, delete; streamed to every tab; tests),
+adds it to `internal/app/app.go` and `sqlc.yaml`, runs `make gen` and its tests. Grow it
+from there, using `internal/app/example` as the reference:
 
 | File | Role |
 |------|------|
@@ -89,19 +111,22 @@ CSS (`data-write` controls are hidden from viewers).
 | `make gen`     | Generate code: templ, sqlc, catalog → TS types + JSON Schema |
 | `make check`   | gofmt, templ fmt, go vet, golangci-lint, tsc (TS 7), Biome, govulncheck |
 | `make test`    | Tests with the race detector |
+| `make e2e`     | Browser tests (`e2e/`, go-rod + local Chrome); `E2E_HEADFUL=1` to watch, `E2E_SHOTS=dir` for screenshots |
+| `make new name=x` | Scaffold a module |
 | `make budget`  | Build, boot and measure against the budgets below. Fails if any is over |
 | `make build`   | Static, CGO-free binary with embedded, precompressed assets → `bin/app` |
-| `make ci`      | `check` + `test` + `budget` |
+| `make ci`      | `check` + `test` + `budget` + `e2e` |
 
 ## Budgets (enforced)
 
-| Budget | Limit | M2 actual |
+| Budget | Limit | M3 actual |
 |--------|-------|-----------|
-| JS, first route (gzip) | 30 KB | 16.8 KB (htmx 4 + SSE ext + platform client + passkeys) |
-| CSS, first route (gzip) | 10 KB | 3.4 KB |
-| Binary | 30 MB | 23.6 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
-| Cold start → ready | 50 ms | ~34 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
-| HTML p99 (local) | 10 ms | 0.4 ms |
+| JS, first route (gzip) | 30 KB | 22.4 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys) |
+| CSS, first route (gzip) | 10 KB | 4.2 KB |
+| HTML, first route (gzip) | 14 KB | 1.6 KB |
+| Binary | 30 MB | 23.8 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
+| Cold start → ready | 50 ms | ~26 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
+| HTML p99 (local) | 10 ms | 0.3 ms |
 
 ## Layout
 
@@ -110,15 +135,18 @@ cmd/app            the binary (runs internal/app.Modules)
 cmd/dev            development loop
 cmd/webbuild       esbuild (Go API) → web/dist
 cmd/budget         budget enforcement
+cmd/new            module scaffolder (make new; templates in internal/tools/scaffold)
+e2e/               browser tests: e2e.Start, Member/SignIn/Visitor pages, console-error checks
 internal/platform  kernel, config, httpx, assets, devreload
                    catalog, action, eventlog, bus, db, projection, reactor, stream, codegen,
-                   id, identity, limit, mail, presence
+                   id, identity, limit, mail, presence, rank
                    kerneltest (end-to-end harness for module tests)
 internal/modules   batteries: auth, email, ratelimit, tenancy (one folder each, removable)
 internal/ui        page shell and shared templ components
 internal/app       app.go (the module list) and feature modules (one folder each)
-web/               styles (layered vanilla CSS), components (TS custom elements), lib (client
-                   runtime: actions, stream, ids), gen (generated types), vendored htmx
+web/               styles (layered vanilla CSS), components (TS custom elements: toasts, palette,
+                   sortable list, …), lib (client runtime: actions, forms, dialogs, hotkeys,
+                   stream), gen (generated types), vendored htmx
 ```
 
 ## Configuration

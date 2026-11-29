@@ -16,4 +16,5 @@ type ExampleNote struct {
 	Version   int64
 	CreatedAt string
 	UpdatedAt string
+	Rank      string
 }

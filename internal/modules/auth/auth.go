@@ -32,6 +32,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/stream"
+	"github.com/aaronl1011/bootstrap-template/internal/ui"
 )
 
 //go:embed migrations/*.sql
@@ -87,6 +88,9 @@ func Module() kernel.Module {
 		k.Users = a
 		k.SignInPath = SignInPath
 		k.AddHeader(100, accountMenu(a))
+		signedIn := func(p identity.Principal) bool { return p.Authenticated() }
+		k.AddCommand(ui.Command{Label: "Account", Href: "/account", Group: "Go to", Keywords: "profile passkeys sessions", If: signedIn})
+		k.AddCommand(ui.Command{Label: "Sign in", Href: SignInPath, Group: "Account", If: func(p identity.Principal) bool { return !p.Authenticated() }})
 		a.routes()
 		return nil
 	}}

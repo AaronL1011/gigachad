@@ -111,7 +111,7 @@ templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, i
 										</select>
 										<button class="btn">Set</button>
 									}
-									@ui.ActionPost("tenancy.remove_member.v1", SettingsPath, nil) {
+									@ui.ActionPost("tenancy.remove_member.v1", SettingsPath, templ.Attributes{"hx-confirm": "Remove this member from the workspace?"}) {
 										<input type="hidden" name="actor" value={ m.Actor }/>
 										<button class="btn ghost">Remove</button>
 									}
@@ -152,7 +152,7 @@ templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, i
 					}
 				</div>
 			}
-			@ui.ActionPost("tenancy.leave.v1", WorkspacesPath, nil) {
+			@ui.ActionPost("tenancy.leave.v1", WorkspacesPath, templ.Attributes{"hx-confirm": "Leave this workspace? You will need a new invite to come back."}) {
 				<button class="btn ghost">Leave this workspace</button>
 			}
 		</section>

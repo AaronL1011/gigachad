@@ -273,6 +273,7 @@ bootstrap-template/
 │   ├── dev/                     # development loop (watch, rebuild, restart)
 │   ├── webbuild/                # esbuild Go API → web/dist
 │   ├── budget/                  # budget enforcement against a real binary
+│   ├── new/                     # module scaffolder (templates in internal/tools/scaffold)
 │   └── loadgen/                 # SSE fan-out + action throughput generator
 ├── internal/
 │   ├── platform/                # the kernel: small, stable, boring
@@ -305,7 +306,7 @@ Assets come from `embed.FS` with content-hashed URLs computed at startup, served
 |-----------------|------|
 | `make dev`      | `templ generate --watch` with proxy reload, in-process esbuild watch, auto-restart; dev mailbox and dev LLM (`fake`) by default |
 | `make gen`      | templ + catalog codegen (`bin/app gen` → TS types, JSON Schema) |
-| `make new`      | scaffold a module: `make new name=billing` (M3) |
+| `make new`      | scaffold a module: `make new name=billing [item=invoice]`, then gen + its tests |
 | `make check`    | gofmt/templ fmt check, golangci-lint, `tsc --noEmit` (TS 7), Biome, govulncheck, **budgets** |
 | `make test`     | `go test -race ./...` (+ HLC/rank golden vectors in TS) |
 | `make e2e`      | go-rod suite, including offline, multi-tab and cross-node scenarios |
@@ -340,7 +341,7 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | M0 ✅ | **Skeleton:** Makefile, tool pins, kernel, config, slog, assets pipeline, dev reload, CSS tokens and layout, budgets in CI | Styled hello page, live reload, budget report |
 | M1 ✅ | **Core:** ids, catalog + codegen, embedded JetStream, SQLite + per-module migrations, projector (checkpointed, `WaitFor`), action ingress (form/JSON, idempotency, atomic multi-event commit, OCC retry, typed errors, no-JS fallback), stream hub (channels, ring replay, reset), TS event runtime, `example` module | Two tabs: an edit in one morphs into the other; drop the network and it resumes from `Last-Event-ID`; works with JS disabled |
 | M2 ✅ | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
-| M3 | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
+| M3 ✅ | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
 | M4 | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
 | M5 | **Agent runtime:** llm interface, OpenAI-compatible adapter, catalog→tools, autonomy policies, proposals, durable runs, token streaming, agent-composable views, scheduled agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
 | M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces | A trace waterfall from click to SSE |
@@ -373,6 +374,9 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D15 | All of a tenant's membership events are on the tenant's own aggregate. Membership changes are totally ordered, and invariants ("always an owner", "admins can't touch owners") hold under concurrency via OCC. |
 | D16 | Invites carry no secret. They are accepted by signing in with the invited address, which the magic link has verified. Magic-link and passkey-ceremony tokens live hashed in KV, single use (revision-checked delete). |
 | D17 | The current tenant is a cookie, checked against membership on every request. Switching resets the session's streams, so one browser session shows one tenant at a time. |
+| D18 | Action responses carry only toasts (errors, `catalog.Success`); state changes arrive on the stream. Action forms target the toast stack, so a response still lands when the stream has removed its form first. |
+| D19 | Order is a fractional rank string (`internal/platform/rank`, base-62, golden vectors shared with the future TS port). Moves name a neighbour (`after`), and the server picks the rank between it and the next row. |
+| D20 | Module scaffolding is plain `text/template` files in Go (`[[ ]]` delimiters, so templ and Go braces are untouched), and app wiring is a marker line in `internal/app/app.go`. |
 
 ## 10. Implementation notes
 
@@ -449,3 +453,30 @@ Anything it needs that turns out to be generic is pushed back upstream.
 - **Chromium view-transition race:** a page that is ready very early can be revealed before its styles are
   resolved, which skips the transition and throws "Transition was aborted… opt-in disabled". A tiny classic
   `reveal.js` after the stylesheet forces style resolution (CSP-clean, immutable-cached).
+
+### From M3
+
+- **Toasts and flash:** `ui.Toasts()` (in every page) is a `<toast-stack>` in the top layer (manual popover,
+  re-raised above modal dialogs). htmx error and success responses are `<hx-partial hx-target="#toasts">`.
+  After a no-JS post, `catalog.Success` becomes a 60-second `flash` cookie that the next document GET consumes
+  (`httpx.WithFlash`, which skips prefetches).
+- **Field errors** (422): `forms.ts` maps `li[data-field]` onto inputs (`setCustomValidity`, `aria-invalid`)
+  and drops the toast if every error found its input.
+- **Dialogs:** native `<dialog closedby="any">` with invoker commands, polyfilled where missing. `hx-confirm` and
+  `ActionPost` confirmations use one `confirmDialog()`. `ui.Modal(asDialog, …)` renders a dialog for htmx
+  requests and a full page otherwise, so a modal link is also a shareable URL.
+- **Palette:** commands are server-rendered links filtered per principal (`Command.If`); page controls join with
+  `data-command`; `k.AddSearch` providers answer `GET /_search` (≥ 2 runes, 1 s timeout, `no-store`). Option
+  links navigate natively, so ⌘/Ctrl-click opens a tab.
+- **Sortable list:** pointer drag uses layout positions (not animated ones) and moves the *neighbour*, never
+  the dragged item, which would lose pointer capture and focus. Keyboard: Space, arrows, Space or Escape, with
+  live announcements. Without JS the handles are hidden.
+- **Event log reads** use `FetchNoWait`: a waiting fetch idled out its whole timeout whenever fewer than a
+  batch of messages matched (history modal, hub replay beyond the ring).
+- **Read-only:** for viewers, `[data-readonly]` controls (and ones streamed in later) are `inert`.
+- **e2e:** `e2e/` (build tag `e2e`) promotes the M2 probe. One shared headless Chrome, an incognito profile per
+  user, every page failing its test on a console error, a 60 s hard limit per page, and reduced motion by
+  default (a running view transition swallows clicks; `Motion()` turns it back on). `Click`/`Type` use CDP
+  input only, so they work with JavaScript disabled. Skipped without Chrome, except in CI.
+- **`make new`** writes the module, wires it, runs `make gen` and its tests in about 6 s. A test in
+  `internal/tools/scaffold` does the same in a copy of the repo, so the templates can't rot.

@@ -1,0 +1,204 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/proto"
+
+	"github.com/aaronl1011/bootstrap-template/e2e"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+)
+
+func addNotes(t *testing.T, p *e2e.Page, titles ...string) []id.ID {
+	t.Helper()
+	var ids []id.ID
+	for _, title := range titles {
+		n := id.New()
+		p.HTTP.MustDo(t, "notes.create.v1", map[string]any{"note_id": n, "title": title})
+		ids = append(ids, n)
+	}
+	return ids
+}
+
+func order(p *e2e.Page) string {
+	return p.JS(`() => [...document.querySelectorAll("#notes > li")].map(li => li.dataset.label).join(",")`).String()
+}
+
+// Errors come back as toasts; field errors land on their inputs instead.
+func TestToastsAndFieldErrors(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	p.Goto("/example").Live()
+
+	// A field error (the browser's own checks removed, as a stale client might).
+	p.JS(`() => { const i = document.querySelector("#new-note"); i.removeAttribute("required"); i.focus() }`)
+	p.MustElement("#new-note").MustType(input.Enter)
+	p.Wait("title marked invalid", func() bool {
+		return p.JS(`() => document.querySelector("#new-note").getAttribute("aria-invalid") === "true"`).Bool()
+	})
+	if p.Count("#toasts .toast") != 0 {
+		t.Fatal("a field error also made a toast")
+	}
+	p.MustElement("#new-note").MustInput("fixed")
+	if p.JS(`() => document.querySelector("#new-note").hasAttribute("aria-invalid")`).Bool() {
+		t.Fatal("typing didn't clear the error")
+	}
+
+	// Any other error is a toast, with a working dismiss button.
+	p.JS(`() => htmx.ajax("POST", "/a/notes.delete.v1", {values: {note_id: crypto.randomUUID()}, swap: "none"})`)
+	p.Wait("error toast", func() bool { return p.Count(`#toasts .toast[data-kind="error"]`) == 1 && p.Has("note not found") })
+	p.MustElement(`#toasts .toast [data-dismiss]`).MustClick()
+	p.Wait("toast dismissed", func() bool { return p.Count("#toasts .toast") == 0 })
+
+	// toast() from script times out by itself.
+	p.JS(`() => { const t = document.createElement("div"); t.className = "toast"; t.dataset.timeout = "300";
+		t.textContent = "brief"; document.querySelector("toast-stack").append(t) }`)
+	p.Wait("toast timed out", func() bool { return p.Count("#toasts .toast") == 0 })
+}
+
+// hx-confirm asks in a dialog; cancelling does nothing, confirming runs the action
+// and its catalog.Success message is toasted.
+func TestConfirmDialogAndSuccessToast(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	ids := addNotes(t, p, "done one", "keep")
+	p.HTTP.MustDo(t, "notes.set_done.v1", map[string]any{"note_id": ids[0], "done": true})
+	p.Goto("/example").Live()
+
+	clear := func() { p.MustElementR("button", "^Clear done$").MustClick() }
+	clear()
+	p.Wait("confirm dialog", func() bool { return p.Count("dialog.confirm[open]") == 1 && p.Has("Delete every done note?") })
+	p.MustElementR("dialog.confirm button", "Cancel").MustClick()
+	p.Settle()
+	if p.Count("dialog.confirm") != 0 || p.Count("#notes > li") != 2 {
+		t.Fatal("cancel didn't cancel")
+	}
+	clear()
+	p.MustElementR("dialog.confirm button", "Clear done").MustClick()
+	p.Wait("done note removed", func() bool { return p.Count("#notes > li") == 1 })
+	p.Wait("success toast", func() bool { return p.Has("Cleared done notes") })
+}
+
+// ⌘K: go to a page, run a page command, find a note through search.
+func TestCommandPalette(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	addNotes(t, p, "Quarterly plan", "Groceries")
+	p.Goto("/example").Live()
+	mod := input.ControlLeft
+	if p.JS(`() => /Mac/.test(navigator.platform)`).Bool() {
+		mod = input.MetaLeft
+	}
+	open := func() {
+		p.KeyActions().Press(mod).Type('k').Release(mod).MustDo()
+		p.Wait("palette open", func() bool { return p.Count("dialog.palette[open]") == 1 })
+	}
+	pick := func(q string) {
+		p.MustElement(".palette-input").MustInput(q)
+		p.Settle()
+		p.KeyActions().Type(input.Enter).MustDo()
+	}
+
+	open()
+	pick("new note") // a page command: focuses the input
+	p.Wait("new-note focused", func() bool { return p.JS(`() => document.activeElement?.id === "new-note"`).Bool() })
+
+	open()
+	pick("quart") // server search
+	p.Wait("jumped to the note", func() bool {
+		return p.JS(`() => location.hash.startsWith("#note-") && document.querySelector(":target")?.dataset.label === "Quarterly plan"`).Bool()
+	})
+
+	open()
+	pick("wrkspc") // fuzzy: letters in order
+	p.Wait("on workspace settings", func() bool { return p.Path() == "/workspace" })
+
+	// Escape closes; the hotkey reopens on any page.
+	open()
+	p.KeyActions().Type(input.Escape).MustDo()
+	p.Wait("palette closed", func() bool { return p.Count("dialog.palette[open]") == 0 })
+}
+
+// Drag a note to the top with the mouse, then move one down with the keyboard.
+// Another member sees each move; a reload shows the saved order.
+func TestSortableList(t *testing.T) {
+	app := e2e.Start(t)
+	alice := app.Member(t, "alice@example.com", "Acme").Motion() // FLIP animations on
+	addNotes(t, alice, "one", "two", "three")
+	alice.Goto("/example").Live()
+	tab := alice.NewTab()
+	tab.Goto("/example").Live()
+
+	handle := func(label string) *proto.DOMRect {
+		return alice.MustElement(`#notes > li[data-label="` + label + `"] [data-handle]`).MustShape().Box()
+	}
+	from, to := handle("three"), handle("one")
+	m := alice.Mouse
+	m.MustMoveTo(from.X+from.Width/2, from.Y+from.Height/2)
+	m.MustDown(proto.InputMouseButtonLeft)
+	for i := 1; i <= 12; i++ { // a real drag: many small moves
+		y := from.Y + from.Height/2 + (to.Y-from.Y-10)*float64(i)/12
+		m.MustMoveTo(from.X+from.Width/2, y)
+	}
+	m.MustUp(proto.InputMouseButtonLeft)
+	alice.Wait("dragged to the top", func() bool { return order(alice) == "three,one,two" })
+	tab.Wait("other tab reordered", func() bool { return order(tab) == "three,one,two" })
+
+	h := alice.MustElement(`#notes > li[data-label="three"] [data-handle]`)
+	h.MustFocus()
+	alice.KeyActions().Type(input.Space).MustDo()
+	if !strings.Contains(alice.MustElement("sortable-list [aria-live]").MustText(), "Picked up three") {
+		t.Fatal("pick-up not announced")
+	}
+	alice.KeyActions().Type(input.ArrowDown, input.ArrowDown, input.Space).MustDo()
+	alice.Wait("moved by keyboard", func() bool { return order(alice) == "one,two,three" })
+	tab.Wait("other tab reordered again", func() bool { return order(tab) == "one,two,three" })
+
+	alice.Goto("/example")
+	if order(alice) != "one,two,three" {
+		t.Fatalf("saved order = %s", order(alice))
+	}
+}
+
+// The history link opens a dialog read from the event log; Escape closes and
+// removes it. Without JavaScript the same link is a page.
+func TestHistoryModal(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	ids := addNotes(t, p, "Draft")
+	p.HTTP.MustDo(t, "notes.rename.v1", map[string]any{"note_id": ids[0], "title": "Final"})
+	p.Goto("/example").Live()
+	p.MustElement(`a[aria-label="History of Final"]`).MustClick()
+	p.Wait("history dialog", func() bool {
+		return p.Count("#dialogs dialog[open]") == 1 && p.Has("renamed it to “Final”") && p.Has("alice@example.com")
+	})
+	if p.Path() != "/example" {
+		t.Fatal("the dialog navigated")
+	}
+	p.KeyActions().Type(input.Escape).MustDo()
+	p.Wait("dialog removed", func() bool { return p.Count("#dialogs dialog") == 0 })
+}
+
+// With JavaScript off, every action still works as a plain form post, and a
+// catalog.Success message arrives as a flash on the next page.
+func TestWorksWithoutJavaScript(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	if err := (proto.EmulationSetScriptExecutionDisabled{Value: true}).Call(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Goto("/example")
+	if p.Count("command-palette .palette-open:not([hidden])") != 0 {
+		t.Fatal("script ran")
+	}
+	p.Click("#new-note").Type("no script").Click("form[action$='notes.create.v1'] button")
+	p.Wait("note added", func() bool { return p.Count("#notes > li") == 1 })
+	p.Click(`#notes button[aria-label="Done"]`)
+	p.Wait("marked done", func() bool { return p.Count("#notes > li[data-done]") == 1 })
+	p.Click("form[action$='notes.clear_done.v1'] button") // no confirm without JS
+	p.Wait("cleared, with a flash", func() bool { return p.Count("#notes > li") == 0 && p.Has("Cleared done notes") })
+}

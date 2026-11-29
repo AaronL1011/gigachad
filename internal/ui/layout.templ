@@ -25,12 +25,14 @@ templ Page(title string) {
 			<script src={ Asset(ctx, "reveal.js") }></script>
 			<script src={ Asset(ctx, "vendor.js") } defer></script>
 			<script type="module" src={ Asset(ctx, "app.js") }></script>
-			if IsDev(ctx) {
+			if IsDev(ctx) && HasAsset(ctx, "dev.js") {
 				<script type="module" src={ Asset(ctx, "dev.js") }></script>
 			}
 		</head>
 		<body data-role={ viewerRole(ctx) }>
 			{ children... }
+			@Toasts()
+			<div id="dialogs"></div>
 		</body>
 	</html>
 }

@@ -9,24 +9,37 @@ import (
 
 // ActionForm posts to an action. It works three ways from the same markup:
 //   - Without JavaScript, it's a plain form post, then a 303 back with a fresh page.
-//   - With htmx, it's an in-place post: errors land in #flash and the change arrives
-//     on the stream, in this tab and every other one.
+//   - With htmx, it's an in-place post: the change arrives on the stream, in this
+//     tab and every other one. Errors become a toast, and field errors are shown on
+//     the inputs they name.
 //   - It's idempotent: _key (and the Idempotency-Key header that htmx requests get)
-//     makes double submits harmless.
+//     makes double submits harmless, and a second submit while one is in flight is
+//     dropped (hx-sync="this:drop"; set hx-sync to change that).
 //
-// Add data-reset to clear the form after success.
+// Form behaviours (data attributes on the form):
+//
+//	data-reset   clear the form after success
+//	data-close   close the enclosing dialog after success
+//	hx-confirm   ask first, in a dialog ("Delete this note?")
+//
+// Textareas submit with ⌘/Ctrl+Enter.
 templ ActionForm(action string, attrs templ.Attributes) {
-	<form
-		method="post"
-		action={ templ.SafeURL("/a/" + action) }
-		hx-post={ "/a/" + action }
-		hx-target="#flash"
-		hx-swap="innerHTML"
-		{ attrs... }
-	>
+	<form method="post" action={ templ.SafeURL("/a/" + action) } hx-post={ "/a/" + action } { formAttrs(attrs)... }>
 		<input type="hidden" name="_key" value={ id.New().String() }/>
 		{ children... }
 	</form>
+}
+
+// formAttrs adds ActionForm's htmx defaults unless attrs overrides them. The
+// response's only content is toasts, so it targets the toast stack: htmx drops the
+// response of a request whose target has gone, and a form often goes (the stream
+// can remove its row before the response arrives).
+func formAttrs(attrs templ.Attributes) templ.Attributes {
+	out := templ.Attributes{"hx-target": "#toasts", "hx-swap": "none", "hx-sync": "this:drop"}
+	for k, v := range attrs {
+		out[k] = v
+	}
+	return out
 }
 
 // Stream subscribes the page to channels, starting right after the snapshot the page
@@ -42,7 +55,7 @@ func streamURL(cursor uint64, channels []string) string {
 
 // ActionPost is a plain (non-htmx) action form: the page reloads at next after the
 // change commits, or shows the error page. Use it on settings-style pages where a
-// fresh render is simpler than live partials.
+// fresh render is simpler than live partials. hx-confirm works here too.
 templ ActionPost(action, next string, attrs templ.Attributes) {
 	<form method="post" action={ templ.SafeURL("/a/" + action) } { attrs... }>
 		<input type="hidden" name="_key" value={ id.New().String() }/>

@@ -3,11 +3,20 @@
  * components. Keep it a list: each component registers itself.
  */
 import { installActionHooks } from "./actions.ts";
+import { installDialogs } from "./dialogs.ts";
+import { installForms } from "./forms.ts";
+import { installHotkeys } from "./hotkeys.ts";
 import { installStream } from "./stream.ts";
+import "../components/command-palette.ts";
 import "../components/connection-status.ts";
 import "../components/passkey.ts";
+import "../components/sortable-list.ts";
+import "../components/toast-stack.ts";
 
 installActionHooks();
+installForms();
+installDialogs();
+installHotkeys();
 installStream();
 
 // Cross-document view transitions (CSS @view-transition) reject their promises

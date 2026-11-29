@@ -25,8 +25,24 @@ func (q *Queries) DeleteNote(ctx context.Context, arg DeleteNoteParams) error {
 	return err
 }
 
+const firstRankExcept = `-- name: FirstRankExcept :one
+SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes WHERE tenant = ? AND id != ?
+`
+
+type FirstRankExceptParams struct {
+	Tenant string
+	ID     id.ID
+}
+
+func (q *Queries) FirstRankExcept(ctx context.Context, arg FirstRankExceptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, firstRankExcept, arg.Tenant, arg.ID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getNote = `-- name: GetNote :one
-SELECT id, title, done, version FROM example_notes
+SELECT id, title, done, rank, version FROM example_notes
 WHERE tenant = ? AND id = ?
 `
 
@@ -39,6 +55,7 @@ type GetNoteRow struct {
 	ID      id.ID
 	Title   string
 	Done    bool
+	Rank    string
 	Version int64
 }
 
@@ -49,20 +66,22 @@ func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (GetNoteRow, e
 		&i.ID,
 		&i.Title,
 		&i.Done,
+		&i.Rank,
 		&i.Version,
 	)
 	return i, err
 }
 
 const insertNote = `-- name: InsertNote :exec
-INSERT INTO example_notes (tenant, id, title, done, version, created_at, updated_at)
-VALUES (?, ?, ?, 0, ?, ?, ?)
+INSERT INTO example_notes (tenant, id, title, done, rank, version, created_at, updated_at)
+VALUES (?, ?, ?, 0, ?, ?, ?, ?)
 `
 
 type InsertNoteParams struct {
 	Tenant    string
 	ID        id.ID
 	Title     string
+	Rank      string
 	Version   int64
 	CreatedAt string
 	UpdatedAt string
@@ -73,11 +92,23 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 		arg.Tenant,
 		arg.ID,
 		arg.Title,
+		arg.Rank,
 		arg.Version,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const lastRank = `-- name: LastRank :one
+SELECT CAST(coalesce(max(rank), '') AS TEXT) FROM example_notes WHERE tenant = ?
+`
+
+func (q *Queries) LastRank(ctx context.Context, tenant string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lastRank, tenant)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const listDoneNotes = `-- name: ListDoneNotes :many
@@ -114,14 +145,15 @@ func (q *Queries) ListDoneNotes(ctx context.Context, tenant string) ([]ListDoneN
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT id, title, done, version FROM example_notes
-WHERE tenant = ? ORDER BY id
+SELECT id, title, done, rank, version FROM example_notes
+WHERE tenant = ? ORDER BY rank, id
 `
 
 type ListNotesRow struct {
 	ID      id.ID
 	Title   string
 	Done    bool
+	Rank    string
 	Version int64
 }
 
@@ -138,6 +170,7 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 			&i.ID,
 			&i.Title,
 			&i.Done,
+			&i.Rank,
 			&i.Version,
 		); err != nil {
 			return nil, err
@@ -151,6 +184,25 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 		return nil, err
 	}
 	return items, nil
+}
+
+const rankAfterExcept = `-- name: RankAfterExcept :one
+SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes
+WHERE tenant = ? AND rank > ? AND id != ?
+`
+
+type RankAfterExceptParams struct {
+	Tenant string
+	Rank   string
+	ID     id.ID
+}
+
+// The next rank above the given one, ignoring the note being moved.
+func (q *Queries) RankAfterExcept(ctx context.Context, arg RankAfterExceptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, rankAfterExcept, arg.Tenant, arg.Rank, arg.ID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const renameNote = `-- name: RenameNote :exec
@@ -177,6 +229,44 @@ func (q *Queries) RenameNote(ctx context.Context, arg RenameNoteParams) error {
 	return err
 }
 
+const searchNotes = `-- name: SearchNotes :many
+SELECT id, title FROM example_notes
+WHERE tenant = ? AND instr(lower(title), lower(?2)) > 0 ORDER BY rank, id LIMIT 8
+`
+
+type SearchNotesParams struct {
+	Tenant string
+	Query  string
+}
+
+type SearchNotesRow struct {
+	ID    id.ID
+	Title string
+}
+
+func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]SearchNotesRow, error) {
+	rows, err := q.db.QueryContext(ctx, searchNotes, arg.Tenant, arg.Query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchNotesRow{}
+	for rows.Next() {
+		var i SearchNotesRow
+		if err := rows.Scan(&i.ID, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setNoteDone = `-- name: SetNoteDone :exec
 UPDATE example_notes SET done = ?, version = ?, updated_at = ?
 WHERE tenant = ? AND id = ?
@@ -193,6 +283,30 @@ type SetNoteDoneParams struct {
 func (q *Queries) SetNoteDone(ctx context.Context, arg SetNoteDoneParams) error {
 	_, err := q.db.ExecContext(ctx, setNoteDone,
 		arg.Done,
+		arg.Version,
+		arg.UpdatedAt,
+		arg.Tenant,
+		arg.ID,
+	)
+	return err
+}
+
+const setNoteRank = `-- name: SetNoteRank :exec
+UPDATE example_notes SET rank = ?, version = ?, updated_at = ?
+WHERE tenant = ? AND id = ?
+`
+
+type SetNoteRankParams struct {
+	Rank      string
+	Version   int64
+	UpdatedAt string
+	Tenant    string
+	ID        id.ID
+}
+
+func (q *Queries) SetNoteRank(ctx context.Context, arg SetNoteRankParams) error {
+	_, err := q.db.ExecContext(ctx, setNoteRank,
+		arg.Rank,
 		arg.Version,
 		arg.UpdatedAt,
 		arg.Tenant,

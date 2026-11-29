@@ -43,7 +43,7 @@ check: gen node_modules ## Formatting, lint, types, vulnerabilities
 	@for f in $$(git ls-files '*.templ'); do \
 		cmp -s <($(GO) tool templ fmt -stdout "$$f" 2>/dev/null) "$$f" || { echo "$$f: run make fmt"; exit 1; }; done
 	@echo "→ go vet + golangci-lint"
-	@$(GO) vet ./...
+	@$(GO) vet -tags e2e ./...
 	@$(TOOLS) golangci-lint run ./...
 	@echo "→ tsc (TypeScript 7) + biome"
 	@$(NODE_BIN)/tsc -p tsconfig.json
@@ -55,12 +55,24 @@ check: gen node_modules ## Formatting, lint, types, vulnerabilities
 test: gen ## Run tests with the race detector
 	@CGO_ENABLED=1 $(GO) test -race -count=1 ./...
 
+.PHONY: new
+new: ## Scaffold a live, tested module: make new name=projects [item=project]
+	@test -n "$(name)" || { echo "usage: make new name=projects [item=project]"; exit 2; }
+	@$(GO) run ./cmd/new -name "$(name)" -item "$(item)"
+	@$(MAKE) --no-print-directory gen
+	@CGO_ENABLED=1 $(GO) test -race -count=1 ./internal/app/$(name)/
+	@echo "new: internal/app/$(name) is ready; make dev, then open /$(name)"
+
+.PHONY: e2e
+e2e: web ## Browser tests (Chrome/Chromium via go-rod; E2E_HEADFUL=1 to watch)
+	@CGO_ENABLED=1 $(GO) test -race -count=1 -tags e2e -timeout 5m ./e2e/
+
 .PHONY: budget
 budget: build ## Enforce payload, size, cold-start and latency budgets
 	@$(GO) run ./cmd/budget -bin $(BIN)
 
 .PHONY: ci
-ci: check test budget ## Everything CI runs
+ci: check test budget e2e ## Everything CI runs
 	@git diff --exit-code --stat -- web/gen '*/store/*.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }
 
 ## —— Ship ——————————————————————————————————————————————————

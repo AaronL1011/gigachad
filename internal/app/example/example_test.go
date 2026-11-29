@@ -3,6 +3,7 @@ package example_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -194,4 +195,90 @@ func TestUnknownActionAndChannel(t *testing.T) {
 	if status, _ := h.Page(t, "/stream?ch=nope"); status != 400 {
 		t.Fatalf("unknown channel: %d", status)
 	}
+}
+
+func TestErrorAndSuccessToasts(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	resp := h.Form(t, "notes.create.v1", url.Values{"title": {""}}, "HX-Request", "true")
+	body := readAll(t, resp)
+	if !strings.Contains(body, `hx-target="#toasts"`) || !strings.Contains(body, `data-field="title"`) {
+		t.Fatalf("error toast = %s", body)
+	}
+	// catalog.Success: htmx gets a toast, a plain form a flash on the next page.
+	resp = h.Form(t, "notes.clear_done.v1", url.Values{}, "HX-Request", "true")
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(body, "Cleared done notes") {
+		t.Fatalf("success toast: %d %s", resp.StatusCode, body)
+	}
+	c := h.NewClient()
+	resp = c.Form(t, "notes.clear_done.v1", url.Values{"_next": {"/example"}})
+	_ = resp.Body.Close()
+	if _, page := c.Page(t, "/example"); !strings.Contains(page, `class="toast" data-kind="success"`) {
+		t.Fatal("no flash after the redirect")
+	}
+	if _, page := c.Page(t, "/example"); strings.Contains(page, "Cleared done notes") {
+		t.Fatal("flash shown twice")
+	}
+}
+
+func TestMoveReordersEveryTab(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	var ids []id.ID
+	for _, title := range []string{"one", "two", "three"} {
+		n := id.New()
+		h.MustDo(t, "notes.create.v1", map[string]any{"note_id": n, "title": title})
+		ids = append(ids, n)
+	}
+	s := h.Stream(t, "", "", example.Channel)
+	h.MustDo(t, "notes.move.v1", map[string]any{"note_id": ids[2]}) // three first
+	h.MustDo(t, "notes.move.v1", map[string]any{"note_id": ids[0], "after": ids[1]})
+	m := s.Next(t)
+	if !strings.Contains(m.Data, `hx-swap="innerMorph"`) {
+		t.Fatalf("move partial = %s", m.Data)
+	}
+	s.Next(t)
+	_, body := h.Page(t, "/example")
+	i3, i2, i1 := strings.Index(body, `value="three"`), strings.Index(body, `value="two"`), strings.Index(body, `value="one"`)
+	if i3 < 0 || i3 > i2 || i2 > i1 { // three, two, one
+		t.Fatalf("order wrong: three@%d two@%d one@%d", i3, i2, i1)
+	}
+}
+
+func TestSearchAndHistory(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	n := id.New()
+	h.MustDo(t, "notes.create.v1", map[string]any{"note_id": n, "title": "Quarterly plan"})
+	h.MustDo(t, "notes.rename.v1", map[string]any{"note_id": n, "title": "Quarterly plan v2"})
+
+	if _, body := h.Page(t, "/_search?q=quart"); !strings.Contains(body, "Quarterly plan v2") || !strings.Contains(body, "#note-"+n.String()) {
+		t.Fatalf("search = %s", body)
+	}
+	if _, body := h.Page(t, "/_search?q=zz"); strings.Contains(body, "<li") {
+		t.Fatalf("search matched nothing, got %s", body)
+	}
+
+	resp := h.Client().Get(t, "/example/notes/"+n.String()+"/history", "HX-Request", "true")
+	body := readAll(t, resp)
+	if !strings.Contains(body, "<dialog") || !strings.Contains(body, "data-open") ||
+		!strings.Contains(body, "renamed it to “Quarterly plan v2”") || !strings.Contains(body, "created it") {
+		t.Fatalf("history dialog = %s", body)
+	}
+	if strings.Contains(body, "<html") {
+		t.Fatal("htmx gets the dialog only")
+	}
+	if code, page := h.Page(t, "/example/notes/"+n.String()+"/history"); code != 200 || !strings.Contains(page, "<html") {
+		t.Fatalf("no-JS history page: %d", code)
+	}
+	if code, _ := h.Page(t, "/example/notes/"+id.New().String()+"/history"); code != 404 {
+		t.Fatalf("unknown note: %d", code)
+	}
+}
+
+func readAll(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

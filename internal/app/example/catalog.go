@@ -65,11 +65,28 @@ func (a DeleteNote) Validate() error {
 // ClearDone deletes every done note in one atomic commit.
 type ClearDone struct{}
 
+// MoveNote puts a note right after another one (After), or first (After empty).
+// Naming the neighbour rather than an index keeps concurrent moves meaningful.
+type MoveNote struct {
+	NoteID id.ID `json:"note_id"`
+	After  id.ID `json:"after,omitzero" doc:"The note it should follow; empty for first"`
+}
+
+func (a MoveNote) Validate() error {
+	var c catalog.Check
+	c.ID("note_id", a.NoteID)
+	if a.After == a.NoteID {
+		c.Add("after", "can't be the note itself")
+	}
+	return c.Err()
+}
+
 // ---- Events (facts) ----
 
 type NoteCreated struct {
 	NoteID id.ID  `json:"note_id"`
 	Title  string `json:"title"`
+	Rank   string `json:"rank,omitempty"` // added after v1 shipped: optional, so old events still decode
 }
 
 type NoteRenamed struct {
@@ -86,15 +103,23 @@ type NoteDeleted struct {
 	NoteID id.ID `json:"note_id"`
 }
 
+type NoteMoved struct {
+	NoteID id.ID  `json:"note_id"`
+	Rank   string `json:"rank"`
+}
+
 func register(c *catalog.Catalog, h *handlers) {
 	catalog.DefineAction(c, "notes.create.v1", h.create, catalog.Doc("Create a note"))
 	catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Doc("Rename a note"))
 	catalog.DefineAction(c, "notes.set_done.v1", h.setDone, catalog.Doc("Mark a note done or not done"))
 	catalog.DefineAction(c, "notes.delete.v1", h.delete, catalog.Doc("Delete a note"))
-	catalog.DefineAction(c, "notes.clear_done.v1", h.clearDone, catalog.Doc("Delete all done notes"))
+	catalog.DefineAction(c, "notes.clear_done.v1", h.clearDone, catalog.Doc("Delete all done notes"),
+		catalog.Success("Cleared done notes"))
+	catalog.DefineAction(c, "notes.move.v1", h.move, catalog.Doc("Move a note to just after another one, or to the top"))
 
 	catalog.DefineEvent[NoteCreated](c, "notes.created.v1")
 	catalog.DefineEvent[NoteRenamed](c, "notes.renamed.v1")
 	catalog.DefineEvent[NoteDoneSet](c, "notes.done_set.v1")
 	catalog.DefineEvent[NoteDeleted](c, "notes.deleted.v1")
+	catalog.DefineEvent[NoteMoved](c, "notes.moved.v1")
 }

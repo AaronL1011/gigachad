@@ -62,6 +62,32 @@
         "member"
       ]
     },
+    "notes.move.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Move a note to just after another one, or to the top",
+      "properties": {
+        "after": {
+          "description": "The note it should follow; empty for first",
+          "format": "uuid",
+          "type": "string"
+        },
+        "note_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id"
+      ],
+      "title": "notes.move.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
+      ]
+    },
     "notes.rename.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -378,6 +404,9 @@
           "format": "uuid",
           "type": "string"
         },
+        "rank": {
+          "type": "string"
+        },
         "title": {
           "type": "string"
         }
@@ -419,6 +448,24 @@
         "note_id"
       ],
       "title": "notes.done_set.v1",
+      "type": "object"
+    },
+    "notes.moved.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "note_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "rank": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id",
+        "rank"
+      ],
+      "title": "notes.moved.v1",
       "type": "object"
     },
     "notes.renamed.v1": {

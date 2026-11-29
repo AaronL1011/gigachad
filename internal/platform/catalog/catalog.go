@@ -52,6 +52,9 @@ type ActionDef struct {
 	Internal bool
 	// Limit, if set, rate-limits the action per actor.
 	Limit *limit.Rate
+	// Success, if set, is shown to the user after the action commits (a toast with
+	// JavaScript, a flash message on the next page without).
+	Success string
 
 	decode func([]byte) (any, error)
 	check  func(any) (any, error)
@@ -101,6 +104,7 @@ type options struct {
 	roles    []identity.Role
 	internal bool
 	limit    *limit.Rate
+	success  string
 }
 
 // Doc attaches a human (and agent) readable description.
@@ -116,6 +120,10 @@ func Internal() Option { return func(o *options) { o.internal = true } }
 func RateLimit(n int, per time.Duration) Option {
 	return func(o *options) { r := limit.Per(n, per); o.limit = &r }
 }
+
+// Success sets the message shown when the action succeeds, e.g. "Invite sent".
+// Most actions need none: their effect is visible as it streams in.
+func Success(msg string) Option { return func(o *options) { o.success = msg } }
 
 // Catalog holds every registered action and event.
 type Catalog struct {
@@ -148,7 +156,7 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 		roles = identity.Writers
 	}
 	def := &ActionDef{
-		Name: name, Doc: o.doc, Type: t, Roles: roles, Internal: o.internal, Limit: o.limit,
+		Name: name, Doc: o.doc, Type: t, Roles: roles, Internal: o.internal, Limit: o.limit, Success: o.success,
 		check: func(v any) (any, error) {
 			a, ok := v.(A)
 			if !ok {

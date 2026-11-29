@@ -16,7 +16,7 @@ import (
 func project(p *projection.Projector) {
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteCreated]) error {
 		return store.New(tx).InsertNote(ctx, store.InsertNoteParams{
-			Tenant: e.Tenant, ID: e.Data.NoteID, Title: e.Data.Title,
+			Tenant: e.Tenant, ID: e.Data.NoteID, Title: e.Data.Title, Rank: e.Data.Rank,
 			Version: int64(e.Seq), CreatedAt: ts(e.Time), UpdatedAt: ts(e.Time),
 		})
 	})
@@ -28,6 +28,11 @@ func project(p *projection.Projector) {
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteDoneSet]) error {
 		return store.New(tx).SetNoteDone(ctx, store.SetNoteDoneParams{
 			Done: e.Data.Done, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
+		})
+	})
+	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteMoved]) error {
+		return store.New(tx).SetNoteRank(ctx, store.SetNoteRankParams{
+			Rank: e.Data.Rank, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
 		})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteDeleted]) error {

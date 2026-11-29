@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -111,6 +112,8 @@ type Kernel struct {
 	started  bool
 	stopCore context.CancelFunc
 	header   []headerItem
+	commands []ui.Command
+	searches []ui.Search
 	use      []httpx.Middleware
 	env      ui.Env
 	envOnce  sync.Once
@@ -144,6 +147,36 @@ type headerItem struct {
 // AddHeader adds an item to the shell header. Lower order renders first.
 func (k *Kernel) AddHeader(order int, c templ.Component) {
 	k.header = append(k.header, headerItem{order, c})
+}
+
+// AddCommand offers a command in the command palette (⌘K), typically a page:
+//
+//	k.AddCommand(ui.Command{Label: "Notes", Href: "/notes", Group: "Go to"})
+func (k *Kernel) AddCommand(c ui.Command) { k.commands = append(k.commands, c) }
+
+// AddSearch adds a search provider to the command palette. Providers run in
+// registration order for queries of two or more characters; each should return a
+// handful of results, scoped to the request's principal.
+func (k *Kernel) AddSearch(fn ui.Search) { k.searches = append(k.searches, fn) }
+
+// search serves the palette's results: GET /_search?q=…
+func (k *Kernel) search(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	var out []ui.Command
+	if len([]rune(q)) >= 2 && len(q) <= 200 {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		for _, fn := range k.searches {
+			cs, err := fn(ctx, q)
+			if err != nil {
+				k.Log.WarnContext(ctx, "search", "err", err)
+				continue
+			}
+			out = append(out, cs...)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.Render(w, r, http.StatusOK, ui.SearchResults(out))
 }
 
 // RequireUser guards a page for signed-in users (a tenant is optional).
@@ -291,10 +324,11 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 
 	k.Stream.BaseContext = func() context.Context { return ui.ContextWithEnv(context.Background(), k.uiEnv()) }
 	k.Handle("POST "+action.Path+"{name}", action.Handler(k.Actions, action.Views{
-		Error: ui.ActionError, ErrorPage: ui.ActionErrorPage,
+		Error: ui.ActionError, Success: ui.ActionSuccess, ErrorPage: ui.ActionErrorPage,
 		SignIn: func(r *http.Request, back string) string { return ui.SignInURL(r.Context(), back) },
 	}, k.Log))
 	k.Handle("GET "+stream.Path, k.Stream.Handler(k.draining, k.Resolve))
+	k.HandleFunc("GET /_search", k.search)
 
 	for _, m := range mods {
 		if err := m.Register(k); err != nil {
@@ -315,6 +349,7 @@ func (k *Kernel) Handler() http.Handler {
 		httpx.WithCrossOriginProtection(),
 		httpx.WithCompression(),
 		withSpeculationRules(k.Assets),
+		httpx.WithFlash(),
 		ui.WithEnv(k.uiEnv()),
 		k.withIdentity(),
 	}
@@ -326,7 +361,7 @@ func (k *Kernel) uiEnv() ui.Env {
 	k.envOnce.Do(func() {
 		items := slices.Clone(k.header)
 		slices.SortStableFunc(items, func(a, b headerItem) int { return a.order - b.order })
-		k.env = ui.Env{Assets: k.Assets, Dev: k.Config.Dev(), SignIn: k.SignInPath}
+		k.env = ui.Env{Assets: k.Assets, Dev: k.Config.Dev(), SignIn: k.SignInPath, Commands: k.commands, Search: len(k.searches) > 0}
 		for _, it := range items {
 			k.env.Header = append(k.env.Header, it.c)
 		}
