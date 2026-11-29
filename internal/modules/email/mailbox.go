@@ -13,6 +13,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	appmail "github.com/aaronl1011/bootstrap-template/internal/platform/mail"
+	"github.com/nats-io/nats.go"
 )
 
 // Captured is one message in the dev mailbox.
@@ -27,27 +28,62 @@ type Captured struct {
 }
 
 // Mailbox is a Mailer that keeps the latest messages in memory, for development and
-// tests. It's node-local by design: it exists only where nothing is really sent.
+// tests: it exists only where nothing is really sent. In a cluster every node keeps
+// a copy of all of them (Share), so the mailbox shows a message whichever node sent
+// it and whichever node serves the page.
 type Mailbox struct {
 	mu   sync.Mutex
 	max  int
 	msgs []Captured // newest last
+	nc   *nats.Conn
 }
 
 // NewMailbox keeps up to max messages.
 func NewMailbox(max int) *Mailbox { return &Mailbox{max: max} }
 
+const shareSubject = "app.dev.mail"
+
+// Share makes the mailbox one across the nodes on nc.
+func (b *Mailbox) Share(nc *nats.Conn) error {
+	_, err := nc.Subscribe(shareSubject, func(m *nats.Msg) {
+		var c Captured
+		if json.Unmarshal(m.Data, &c) == nil {
+			b.keep(c)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	b.nc = nc
+	return nc.Flush()
+}
+
 // Send captures m.
 func (b *Mailbox) Send(_ context.Context, m appmail.Message) error {
+	c := Captured{
+		ID: id.New().String(), At: time.Now().UTC(), To: m.To, Subj: m.Subject, Text: m.Text, HTML: m.HTML, Tag: m.Tag,
+	}
+	if b.nc == nil {
+		b.keep(c)
+		return nil
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := b.nc.Publish(shareSubject, data); err != nil {
+		return err
+	}
+	return b.nc.Flush() // sent: every node has it a moment later
+}
+
+func (b *Mailbox) keep(c Captured) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.msgs = append(b.msgs, Captured{
-		ID: id.New().String(), At: time.Now().UTC(), To: m.To, Subj: m.Subject, Text: m.Text, HTML: m.HTML, Tag: m.Tag,
-	})
+	b.msgs = append(b.msgs, c)
 	if over := len(b.msgs) - b.max; over > 0 {
 		b.msgs = slices.Delete(b.msgs, 0, over)
 	}
-	return nil
 }
 
 // Messages returns captured mail, newest first, optionally only for one recipient.

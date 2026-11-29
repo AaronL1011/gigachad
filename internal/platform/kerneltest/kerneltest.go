@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,6 +63,56 @@ func StartIn(t testing.TB, dir string, mods ...kernel.Module) *Harness {
 // StartWith boots a kernel with options.
 func StartWith(t testing.TB, o Options, mods ...kernel.Module) *Harness {
 	t.Helper()
+	h := launch(t, o, "test", mods)
+	h.waitReady(t, 10*time.Second)
+	return h
+}
+
+// Cluster boots n kernels whose embedded NATS servers form one cluster, with
+// JetStream replicated across them (R3, or n if fewer): n nodes of one app, each
+// with its own SQLite and HTTP listener. mods returns node i's modules (a fresh
+// set per node). Clients may move between nodes with Client.On.
+func Cluster(t testing.TB, n int, mods func(node int) []kernel.Module) []*Harness {
+	t.Helper()
+	routes := make([]string, n)
+	for i := range routes {
+		routes[i] = freeAddr(t)
+	}
+	hs := make([]*Harness, n)
+	for i := range hs {
+		hs[i] = launch(t, Options{Env: map[string]string{
+			"APP_NATS_CLUSTER":        routes[i],
+			"APP_NATS_ROUTES":         strings.Join(routes, ","),
+			"APP_NATS_CLUSTER_SECRET": "test",
+		}}, "node-"+strconv.Itoa(i), mods(i))
+	}
+	t.Cleanup(func() { // together: one by one, the last ones wait on a lost quorum
+		var wg sync.WaitGroup
+		for _, h := range hs {
+			wg.Go(func() { h.Stop(t) })
+		}
+		wg.Wait()
+	})
+	for _, h := range hs {
+		h.waitReady(t, 60*time.Second) // they come up together
+	}
+	return hs
+}
+
+func freeAddr(t testing.TB) string {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
+}
+
+// launch starts a kernel serving in the background; waitReady waits for it.
+func launch(t testing.TB, o Options, node string, mods []kernel.Module) *Harness {
+	t.Helper()
 	dir := o.Dir
 	if dir == "" {
 		dir = t.TempDir()
@@ -87,7 +138,7 @@ func StartWith(t testing.TB, o Options, mods ...kernel.Module) *Harness {
 		case "APP_LOG_LEVEL":
 			return "error"
 		case "APP_NODE":
-			return "test"
+			return node
 		}
 		return ""
 	})
@@ -104,14 +155,25 @@ func StartWith(t testing.TB, o Options, mods ...kernel.Module) *Harness {
 	h := &Harness{K: k, URL: base, Dir: dir, cancel: cancel, done: make(chan error, 1)}
 	h.def = h.NewClient()
 	go func() { h.done <- k.ServeListener(ctx, ln) }()
+	t.Cleanup(func() { h.Stop(t) })
+	return h
+}
 
-	deadline := time.Now().Add(10 * time.Second)
+func (h *Harness) waitReady(t testing.TB, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
 	for {
+		select {
+		case err := <-h.done: // it gave up
+			h.cancel = nil
+			t.Fatalf("kernel failed to start: %v", err)
+		default:
+		}
 		resp, err := h.get(t, "/readyz")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusNoContent {
-				break
+				return
 			}
 		}
 		if time.Now().After(deadline) {
@@ -119,8 +181,6 @@ func StartWith(t testing.TB, o Options, mods ...kernel.Module) *Harness {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Cleanup(func() { h.Stop(t) })
-	return h
 }
 
 // Stop shuts the kernel down (idempotent).
@@ -145,8 +205,10 @@ func (h *Harness) get(t testing.TB, path string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	return http.DefaultClient.Do(req)
+	return probe.Do(req)
 }
+
+var probe = &http.Client{Timeout: 5 * time.Second}
 
 // Client is one browser: a cookie jar, and redirects are reported, not followed.
 type Client struct {
@@ -162,6 +224,10 @@ func (h *Harness) NewClient() *Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
+
+// On returns this client (the same cookies, so the same session) talking to
+// another node of a cluster.
+func (c *Client) On(h *Harness) *Client { return &Client{H: h, HTTP: c.HTTP} }
 
 // Client returns the harness's default client.
 func (h *Harness) Client() *Client { return h.def }

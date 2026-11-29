@@ -39,6 +39,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/bus"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/worker"
@@ -500,7 +501,7 @@ func (q *Queue) consume(ctx context.Context, js jetstream.JetStream, d *def) err
 			defer func() { <-slots }()
 			q.handle(ctx, d, m)
 		}()
-	})
+	}, bus.PullExpiry, bus.PullHeartbeat)
 	if err != nil {
 		return fmt.Errorf("jobs %s: consume: %w", d.name, err)
 	}

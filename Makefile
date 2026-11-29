@@ -77,6 +77,16 @@ eval: gen ## Score the configured model on the agent evals (APP_LLM_URL=ollama A
 budget: build ## Enforce payload, size, cold-start and latency budgets
 	@$(GO) run ./cmd/budget -bin $(BIN)
 
+.PHONY: cluster
+cluster: build ## Run 3 nodes (clustered NATS, JetStream R3) behind a load balancer on :8080
+	@$(GO) run ./cmd/cluster $(CLUSTER_FLAGS)
+
+.PHONY: bench
+bench: build ## Load test (SSE fan-out, actions/s): one node, then a 3-node cluster
+	@$(GO) run ./cmd/loadgen -nodes 1 -conns 10000 $(BENCH_FLAGS)
+	@echo
+	@$(GO) run ./cmd/loadgen -nodes 3 -conns 9000 $(BENCH_FLAGS)
+
 .PHONY: ci
 ci: check test budget e2e ## Everything CI runs
 	@git diff --exit-code --stat -- web/gen '*/store/*.go' '*messages_gen.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }

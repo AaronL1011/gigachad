@@ -34,6 +34,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -129,9 +130,9 @@ type Hub struct {
 	conns   map[*conn]struct{}
 	locales map[string]int // open streams by locale (other than the source)
 
-	mu      sync.Mutex
-	ring    []*frame // ascending seq
-	floor   uint64   // ring holds every frame with seq in (floor, head]
+	mu      sync.RWMutex // read by every stream at once when an event lands
+	ring    []*frame     // ascending seq
+	floor   uint64       // ring holds every frame with seq in (floor, head]
 	head    uint64
 	init    bool
 	changed chan struct{}
@@ -541,8 +542,8 @@ const (
 
 // since returns frames after cursor that match s, the new cursor and a change channel.
 func (h *Hub) since(cursor uint64, s sub) ([]*frame, uint64, position, <-chan struct{}) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if !h.init {
 		seq := h.proj.Seq() // nothing ingested yet: everything up to here is already settled
 		switch {
@@ -586,7 +587,8 @@ func (s sub) sees(f *frame, ch string) bool {
 
 // encode writes a frame as SSE messages for s, reporting whether it wrote any.
 func (s sub) encode(w *bytes.Buffer, f *frame) bool {
-	id := fmt.Sprintf("id: %d\n", f.seq)
+	var ib [32]byte
+	id := append(strconv.AppendUint(append(ib[:0], "id: "...), f.seq, 10), '\n')
 	var html bool
 	var in map[string][]byte
 	for _, ch := range s.channels {
@@ -598,7 +600,7 @@ func (s sub) encode(w *bytes.Buffer, f *frame) bool {
 		}
 		if d := in[ch]; len(d) > 0 {
 			if !html {
-				w.WriteString(id)
+				w.Write(id)
 				html = true
 			}
 			w.Write(d)
@@ -609,7 +611,7 @@ func (s sub) encode(w *bytes.Buffer, f *frame) bool {
 	}
 	if s.json {
 		w.WriteString("event: " + f.name + "\n")
-		w.WriteString(id)
+		w.Write(id)
 		w.Write(f.json)
 		w.WriteByte('\n')
 	}

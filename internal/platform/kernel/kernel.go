@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -386,11 +387,50 @@ func (k *Kernel) Handler() http.Handler {
 		httpx.WithCompression(),
 		withSpeculationRules(k.Assets),
 		httpx.WithFlash(),
+		k.withSeen(), // before anything reads state (identity reads memberships)
 		withLocale,
 		ui.WithEnv(k.uiEnv()),
 		k.withIdentity(),
 	}
 	return httpx.Chain(httpx.Routed(k.mux), append(mw, k.use...)...)
+}
+
+// SeenCookie carries, in a cluster, the last sequence a browser's own change
+// committed at, so whichever node serves its next request first catches up to
+// it: read-your-writes across nodes, with no sticky sessions.
+const SeenCookie = "seen"
+
+// seenWait bounds how long a request waits for this node to catch up.
+const seenWait = 2 * time.Second
+
+func (k *Kernel) setSeen(w http.ResponseWriter, seq uint64) {
+	http.SetCookie(w, &http.Cookie{
+		Name: SeenCookie, Value: strconv.FormatUint(seq, 10), Path: "/", MaxAge: 60,
+		HttpOnly: true, Secure: k.Config.Secure(), SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// withSeen holds a request until this node has projected the browser's last
+// change (see SeenCookie). Streams have a cursor of their own, and static
+// assets don't depend on state.
+func (k *Kernel) withSeen() httpx.Middleware {
+	return func(next http.Handler) http.Handler {
+		if k.Bus == nil || !k.Bus.Clustered() {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c, err := r.Cookie(SeenCookie); err == nil && r.URL.Path != stream.Path && !strings.HasPrefix(r.URL.Path, assets.Prefix) {
+				if seq, err := strconv.ParseUint(c.Value, 10, 64); err == nil && seq > k.Projector.Seq() {
+					ctx, cancel := context.WithTimeout(r.Context(), seenWait)
+					if k.Projector.WaitFor(ctx, seq) != nil && r.Context().Err() == nil {
+						k.Log.WarnContext(r.Context(), "projection lagging", "want", seq, "have", k.Projector.Seq())
+					}
+					cancel()
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // withLocale negotiates each request's language, except for static assets: the
@@ -494,6 +534,11 @@ func (k *Kernel) Start(ctx context.Context) error {
 	}
 	b, err := bus.Start(bus.Options{
 		URL: k.Config.NATSURL, StoreDir: filepath.Join(k.Config.DataDir, "nats"), Name: k.Config.Node, Log: k.Log,
+		Cluster: bus.Cluster{
+			Name: k.Config.Cluster.Name, Listen: k.Config.Cluster.Listen,
+			Routes: k.Config.Cluster.Routes, Secret: k.Config.Cluster.Secret,
+		},
+		Replicas: k.Config.Cluster.Replicas,
 	})
 	if err != nil {
 		return err
@@ -507,6 +552,9 @@ func (k *Kernel) Start(ctx context.Context) error {
 	k.Actions.Attach(el)
 	k.Actions.Limiter = k.Limiter
 	k.Actions.Files = k.Files
+	if b.Clustered() {
+		k.Actions.Committed = k.setSeen
+	}
 	for _, fn := range k.onStart {
 		if err := fn(ctx); err != nil {
 			return errors.Join(err, b.Close(ctx))

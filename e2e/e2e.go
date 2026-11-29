@@ -39,6 +39,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/app"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/auth/authtest"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kerneltest"
 )
 
@@ -101,10 +102,32 @@ func sharedBrowser(t *testing.T) *rod.Browser {
 
 var errNoBrowser = errors.New("no Chrome or Chromium found (set E2E_BROWSER)")
 
-// App is the running app plus the browser.
+// App is the running app plus the browser. In a cluster (StartCluster) it's
+// one node, and its pages talk to that node.
 type App struct {
 	*kerneltest.Harness
 	browser *rod.Browser
+	// failover: other nodes this node's pages move to when it's down.
+	failover []string
+}
+
+// StartCluster boots the app's modules on n nodes that form one cluster, and
+// returns one App per node. Pages opened from nodes[i] talk to node i, and to
+// the next nodes when it's down (as through a load balancer).
+func StartCluster(t *testing.T, n int) []*App {
+	t.Helper()
+	b := sharedBrowser(t)
+	hs := kerneltest.Cluster(t, n, func(int) []kernel.Module { return app.Modules() })
+	apps := make([]*App, n)
+	for i, h := range hs {
+		apps[i] = &App{Harness: h, browser: b}
+	}
+	for i, a := range apps {
+		for j := 1; j < n; j++ {
+			a.failover = append(a.failover, hs[(i+j)%n].URL)
+		}
+	}
+	return apps
 }
 
 // Start boots the app's modules in a fresh data directory.
@@ -122,7 +145,7 @@ func Start(t *testing.T) *App {
 // with its own network link to the app (see Offline).
 func (a *App) Visitor(t *testing.T) *Page {
 	t.Helper()
-	l := newLink(t, a.URL)
+	l := newLink(t, a.URL, a.failover...)
 	res, err := proto.TargetCreateBrowserContext{
 		ProxyServer:     l.url,
 		ProxyBypassList: "<-loopback>", // proxy localhost too

@@ -11,6 +11,7 @@
 package email
 
 import (
+	"context"
 	"fmt"
 	"net/mail"
 	"net/url"
@@ -37,6 +38,12 @@ func Module() kernel.Module {
 			box := NewMailbox(100)
 			k.Mailer = box
 			box.mount(k)
+			k.OnStart(func(context.Context) error {
+				if !k.Bus.Clustered() {
+					return nil
+				}
+				return box.Share(k.Bus.Conn)
+			})
 			return nil
 		}
 		k.Log.Warn("email: APP_SMTP_URL is not set; mail is logged, not sent")

@@ -11,10 +11,26 @@ import (
 	"testing"
 )
 
-func TestCompressionStreamsSSE(t *testing.T) {
-	step := make(chan struct{})
+// Event streams aren't compressed: a gzip writer per open stream costs the node
+// far more than the bytes it saves.
+func TestCompressionLeavesEventStreams(t *testing.T) {
 	h := WithCompression()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, strings.Repeat("data: one\n\n", 100))
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	h.ServeHTTP(rec, req)
+	if enc := rec.Header().Get("Content-Encoding"); enc != "" {
+		t.Fatalf("event stream encoded %q", enc)
+	}
+}
+
+func TestCompressionFlushes(t *testing.T) {
+	step := make(chan struct{})
+	h := WithCompression()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
 		rc := http.NewResponseController(w)
 		_, _ = io.WriteString(w, "data: one\n\n")
 		if err := rc.Flush(); err != nil {
@@ -34,7 +50,7 @@ func TestCompressionStreamsSSE(t *testing.T) {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatal("SSE should be gzipped")
+		t.Fatal("HTML should be gzipped")
 	}
 	zr, err := gzip.NewReader(res.Body)
 	if err != nil {

@@ -2,8 +2,8 @@
 // production binary. `make budget` runs it, and it fails the build when any budget is
 // exceeded.
 //
-// It boots the binary, times cold start to the first ready response, measures the
-// bytes the first route actually transfers, and samples HTML latency.
+// It boots the binary, times cold start to the first ready response (the median of three
+// boots), measures the bytes the first route actually transfers, and samples HTML latency.
 package main
 
 import (
@@ -45,37 +45,32 @@ func run(binPath string, n int) error {
 		return fmt.Errorf("stat binary (run `make build` first): %w", err)
 	}
 
-	addr, err := freeAddr()
-	if err != nil {
-		return err
-	}
-	dataDir, err := os.MkdirTemp("", "budget-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dataDir) }()
-
 	// Prime: some OSes (macOS) scan a newly built executable on its first launch, which
 	// would be charged to cold start. An invalid config makes the app exit immediately.
 	prime := exec.Command(binPath)
 	prime.Env = append(os.Environ(), "APP_ENV=__prime__")
 	_ = prime.Run()
 
-	cmd := exec.Command(binPath)
-	cmd.Env = append(os.Environ(), "APP_ENV=prod", "APP_ADDR="+addr, "APP_DATA_DIR="+dataDir, "APP_LOG_LEVEL=error")
-	cmd.Stderr = os.Stderr
-	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-
-	base := "http://" + addr
+	// Cold start is the median of three boots, each into an empty data directory: one
+	// sample is at the mercy of whatever else the machine is doing.
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 16}}
-	coldStart, err := waitReady(client, base+"/readyz", start)
-	if err != nil {
-		return err
+	var boots []time.Duration
+	var base string
+	for i := range 3 {
+		b, took, stop, err := boot(client, binPath)
+		if err != nil {
+			return err
+		}
+		boots = append(boots, took)
+		if i < 2 {
+			stop()
+			continue
+		}
+		defer stop()
+		base = b
 	}
+	slices.Sort(boots)
+	coldStart := boots[1]
 
 	js, css, html, err := firstRoute(client, base)
 	if err != nil {
@@ -109,6 +104,39 @@ func run(binPath string, n int) error {
 		return errors.New("over budget")
 	}
 	return nil
+}
+
+// boot starts the binary on a free port with an empty data directory and waits
+// for it to be ready.
+func boot(c *http.Client, binPath string) (base string, took time.Duration, stop func(), err error) {
+	addr, err := freeAddr()
+	if err != nil {
+		return "", 0, nil, err
+	}
+	dataDir, err := os.MkdirTemp("", "budget-*")
+	if err != nil {
+		return "", 0, nil, err
+	}
+	cmd := exec.Command(binPath)
+	cmd.Env = append(os.Environ(), "APP_ENV=prod", "APP_ADDR="+addr, "APP_DATA_DIR="+dataDir, "APP_LOG_LEVEL=error")
+	cmd.Stderr = os.Stderr
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(dataDir)
+		return "", 0, nil, err
+	}
+	stop = func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.RemoveAll(dataDir)
+	}
+	base = "http://" + addr
+	took, err = waitReady(c, base+"/readyz", start)
+	if err != nil {
+		stop()
+		return "", 0, nil, err
+	}
+	return base, took, stop, nil
 }
 
 func waitReady(c *http.Client, url string, start time.Time) (time.Duration, error) {

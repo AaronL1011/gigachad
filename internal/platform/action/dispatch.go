@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"reflect"
 	"time"
 
@@ -70,6 +71,10 @@ type Dispatcher struct {
 	// Files stores uploads for actions that take files (blob.File fields); nil
 	// refuses them.
 	Files *blob.Files
+	// Committed, if set, runs before an HTTP action's response is written, with
+	// the sequence it committed at (the kernel uses it for read-your-writes
+	// across nodes).
+	Committed func(w http.ResponseWriter, seq uint64)
 
 	metrics struct{ duration metric.Float64Histogram }
 }

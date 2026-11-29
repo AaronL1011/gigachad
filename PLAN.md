@@ -41,7 +41,7 @@ one, an agentic multi-user task manager, is a **separate project** that also pro
 | Hypermedia         | htmx 4 (fetch-based, built-in morphing, `hx-sse:connect`, `<hx-partial>`) |
 | Rich interactions  | Vanilla Custom Elements in TypeScript, bundled by esbuild (Go API)     |
 | Transport          | SSE for server→client (one stream per tab); `POST /a/{action}` for client→server |
-| Event backbone     | Embedded NATS + JetStream (in-process; clusters later)                 |
+| Event backbone     | Embedded NATS + JetStream (in-process; nodes' servers cluster over routes, or join an external cluster) |
 | Storage            | SQLite (WAL, pure-Go driver `modernc.org/sqlite`) + sqlc for typed queries |
 | Client storage     | IndexedDB (tiny wrapper): the outbox. The page's markup is the snapshot |
 | Offline            | Hand-written Service Worker (~150 LoC): precache, saved pages, Background Sync |
@@ -288,7 +288,8 @@ bootstrap-template/
 │   ├── webbuild/                # esbuild Go API → web/dist
 │   ├── budget/                  # budget enforcement against a real binary
 │   ├── new/                     # module scaffolder (templates in internal/tools/scaffold)
-│   └── loadgen/                 # SSE fan-out + action throughput generator
+│   ├── cluster/                 # make cluster: n nodes + a load balancer (internal/tools/cluster)
+│   └── loadgen/                 # make bench: SSE fan-out + action throughput generator
 ├── internal/
 │   ├── platform/                # the kernel: small, stable, boring
 │   │   ├── kernel/ httpx/ assets/ config/ devreload/
@@ -325,8 +326,8 @@ Assets come from `embed.FS` with content-hashed URLs computed at startup, served
 | `make check`    | gofmt/templ fmt check, golangci-lint, `tsc --noEmit` (TS 7), Biome, govulncheck, **budgets** |
 | `make test`     | `go test -race ./...` |
 | `make e2e`      | go-rod suite, including offline, multi-tab and cross-node scenarios |
-| `make cluster`  | 3 nodes with clustered NATS behind a tiny Go reverse proxy, locally |
-| `make bench`    | loadgen against single node or cluster; reports p50/p99, SSE fan-out capacity |
+| `make cluster`  | 3 nodes (embedded NATS servers routed into one JetStream cluster, R3) behind a small Go load balancer on :8080 |
+| `make bench`    | `cmd/loadgen`: one node, then a 3-node cluster; SSE fan-out (streams, memory, delivery latency) and actions/s |
 | `make eval`     | agent transcript replay |
 | `make build`    | static, trimmed, CGO-free binary for host or `GOOS/GOARCH` |
 | `make clean`    | — |
@@ -360,7 +361,7 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | M4 ✅ | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
 | M5 ✅ | **Agent runtime:** llm interface, OpenAI-compatible and Anthropic adapters, BYO endpoints, catalog→tools, queries and views, autonomy policies, proposals, durable runs, token streaming, MCP for connected agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
 | M6 ✅ | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces, scheduled (proposal-only) agents | A trace waterfall from click to SSE |
-| M7 | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
+| M7 ✅ | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
 | M8 | **Docs and generation:** README, ARCHITECTURE, guides, ADRs, `gonew` flow | `gonew` produces a fresh app that passes `make ci` |
 
 **After the template:** the agentic task manager is built as its own repository, generated from the template.
@@ -406,6 +407,8 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D32 | Uploads are content-addressed per tenant (`tenant/sha256`), so isolation is by key. A file is an ordinary action field (`blob.File`) with limits in `accept`/`max` tags, checked at boot; multipart parts are stored only after the action is authorized, and a file named in JSON is re-checked against the store. |
 | D33 | Messages live beside the code that shows them (`messages/<locale>.json`, `en` the source) and are generated into typed Go methods and TS keys; the generated init registers them, so deleting a package deletes its messages. Stream partials are rendered once per locale in use, lazily for a replay. Language names are a message, not `x/text/language/display` (2.5 MB). |
 | D34 | Scheduled agents are routines: a job starts an ordinary conversation (kind `routine`) as the owner, and every change in it is proposed whatever the tool's autonomy. No second runtime; D3's "proposal-only suggestions" are proposals like any other. |
+| D35 | A cluster is the same binary on every node: each node's embedded NATS server routes to the others (`APP_NATS_CLUSTER`, `APP_NATS_ROUTES`) into one JetStream cluster, R3 by default; an external NATS cluster stays an option (`APP_NATS_URL`). Nodes need no affinity: read-your-writes follows a short-lived `seen` cookie (the sequence of your last write), streams resume from their cursor on any node, and work that must happen once (reactors, jobs, mail) is a shared durable consumer. |
+| D36 | Event streams aren't gzipped. A compressor per open stream costs about 600 KB resident and CPU for every message to every tab, which is what limits a node's tabs; messages are small and rendered once for all of them. HTML and JSON still are. |
 
 ## 10. Implementation notes
 
@@ -586,3 +589,53 @@ Anything it needs that turns out to be generic is pushed back upstream.
   Cron only (no `@every`, no seconds), so a routine can't loop tightly. Time zones need the server's tz database;
   `import _ "time/tzdata"` embeds one (about 450 KB).
 
+
+### From M7
+
+- **Clustering.** `APP_NATS_CLUSTER` (this node's route address) and `APP_NATS_ROUTES` (every node's) make the
+  embedded server a cluster member; `APP_NATS_CLUSTER_SECRET` guards the routes, `APP_NATS_CLUSTER_NAME` names
+  the cluster and `APP_NATS_REPLICAS` sets copies per stream (default min(3, nodes)). NATS only routes once
+  its client listener is up, so a clustered server listens on a random loopback port behind a random token;
+  the process itself still connects in-process. `bus` gives every stream, KV bucket and object store the
+  replica count, retries consumer creation while leaders are being elected, and waits at startup for a meta
+  leader and enough peers. Consumers pull with a 10 s expiry and 1 s heartbeats, so a dead node's work moves
+  within seconds: `TestCluster` measures write, read and reactor after a node loss at well under 2 s.
+- **Read-your-writes across nodes.** After a write, a clustered node sets a `seen` cookie (the commit's
+  sequence; 60 s, HttpOnly). Whichever node serves the next page waits (up to 2 s, then logs "projection
+  lagging") for its projector to get that far. Streams don't need it: they resume from their cursor, and one
+  ahead of the node waits for it.
+- **Once per cluster.** Reactors, jobs and routines are durable consumers shared by the nodes, so each runs
+  once; `projection.AfterCommit` hooks run on every node, as before. The dev mailbox is shared over core NATS
+  (`app.dev.mail`), so a link mailed by one node can be read from any. Rate limits default to NATS KV
+  whenever there are peers (an embedded cluster as well as `APP_NATS_URL`); before, an embedded cluster
+  counted per node, so it allowed the limit once per node.
+- **`make cluster`** (`cmd/cluster`, `internal/tools/cluster`) runs n processes of `bin/app`, each with its
+  own data directory, behind a load balancer with no stickiness: each request goes to the next node that
+  answers `/readyz`, and a request without a body that finds its node gone moves on to the next. Kill a node
+  and the app carries on.
+- **Tests.** `kerneltest.Cluster` boots n in-process nodes. `TestCluster` covers live edits across nodes, an
+  invite mailed exactly once, read-your-writes against a node held behind, and losing a node. The e2e test
+  `TestTabsOnDifferentNodesShareLiveEdits` has two browsers on different nodes editing together; when one
+  node stops, its tab carries on through another. Booting a cluster takes 4–25 s (JetStream elections), so
+  the Go tests share one.
+- **Bench** (`make bench`, `cmd/loadgen`; Apple M-series laptop, 12 cores, macOS; the nodes and the load
+  generator on the same machine). Streams are signed-in tabs in one workspace, so every event goes to every
+  stream; each event is a real 2.2 KB row partial; latency runs from sending the action to each tab's copy.
+
+  | | 1 node (JetStream R1) | 3 nodes (R3) |
+  |---|---|---|
+  | Open streams | 10,000 in 0.38 s | 9,000 (3,000 per node) in 0.39 s |
+  | Memory per stream | 54 KB | 58 KB |
+  | Fan-out, 100 events at 10/s | 1,000,000 deliveries, none lost | 900,000 deliveries, none lost |
+  | Delivery latency | p50 23 ms, p99 56 ms | p50 20 ms, p99 39 ms |
+  | Writes (64 writers, read-your-writes) | 10,900 actions/s, p99 11 ms | 7,800 actions/s, p99 32 ms |
+
+  Further runs: 30,000 streams on three nodes at 1 event/s delivered everything (p99 485 ms); past about
+  100,000 deliveries per second (streams × rate) this one machine runs out of kernel socket buffers (both
+  ends of every stream share them) and starts dropping streams. That is a limit of benchmarking on one
+  laptop, so real nodes carry more. Gzipped streams cost 175 KB each instead of 61 KB and slowed delivery
+  (p99 35 ms instead of 26 ms at 3,000 streams), hence D36. Writes are bounded by the commit (an append, the
+  projection, and the wait for it); R3 adds a quorum write. A delivery's cost is mostly the write syscall to
+  each socket.
+- **Profiling.** `go build -tags pprof ./cmd/app` adds `net/http/pprof` on its own listener
+  (`APP_PPROF_ADDR`, default `localhost:6060`); untagged builds don't contain it.

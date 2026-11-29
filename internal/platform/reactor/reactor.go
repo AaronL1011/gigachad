@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/bus"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
@@ -132,7 +133,7 @@ func (s *Set) Start(ctx context.Context, el *eventlog.Log) error {
 				defer func() { <-slots }()
 				s.handle(ctx, r, m)
 			}()
-		})
+		}, bus.PullExpiry, bus.PullHeartbeat)
 		if err != nil {
 			return fmt.Errorf("reactor %s: consume: %w", r.name, err)
 		}

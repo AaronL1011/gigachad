@@ -2,8 +2,9 @@
 // which per-action limits (catalog.RateLimit) and other batteries (sign-in) use, and
 // limits POSTs per client IP.
 //
-//	APP_RATELIMIT          local | kv | off. Default: kv when APP_NATS_URL is set
-//	                       (limits shared by every node), local otherwise.
+//	APP_RATELIMIT          local | kv | off. Default: kv when there are other nodes
+//	                       (APP_NATS_URL or APP_NATS_CLUSTER), so every node shares
+//	                       one limit; local otherwise.
 //	APP_RATELIMIT_POST     per-IP POST limit, "N/duration" (default 120/1m).
 //	APP_CLIENT_IP_HEADER   trusted proxy header carrying the client IP
 //	                       (e.g. Fly-Client-IP, X-Forwarded-For). Default: TCP peer.
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/config"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
@@ -29,13 +31,7 @@ import (
 // Module installs the limiter and the per-IP POST limit.
 func Module() kernel.Module {
 	return kernel.ModuleFunc{ID: "ratelimit", Fn: func(k *kernel.Kernel) error {
-		mode := k.Config.Get("APP_RATELIMIT", "")
-		if mode == "" {
-			mode = "local"
-			if k.Config.NATSURL != "" {
-				mode = "kv"
-			}
-		}
+		mode := k.Config.Get("APP_RATELIMIT", defaultMode(k.Config))
 		post, err := ParseRate(k.Config.Get("APP_RATELIMIT_POST", "120/1m"))
 		if err != nil {
 			return fmt.Errorf("APP_RATELIMIT_POST: %w", err)
@@ -71,6 +67,15 @@ func Module() kernel.Module {
 		})
 		return nil
 	}}
+}
+
+// defaultMode shares limits through NATS KV whenever this node may have peers:
+// counted on each node, a limit would allow as much again per node.
+func defaultMode(c config.Config) string {
+	if c.NATSURL != "" || c.Cluster.On() {
+		return "kv"
+	}
+	return "local"
 }
 
 func tooMany(w http.ResponseWriter, r *http.Request, retry time.Duration) {

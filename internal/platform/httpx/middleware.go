@@ -140,7 +140,12 @@ func WithCrossOriginProtection() Middleware {
 }
 
 // compressible lists the dynamic content types worth gzipping.
-var compressible = []string{"text/html", "text/event-stream", "application/json", "text/plain", "image/svg+xml"}
+//
+// Not event streams: a gzip stream keeps its compressor for as long as it's open
+// (about 600 KB resident once warm, and CPU per message per connection), which
+// is what limits how many tabs a node can carry. Their messages are small, and
+// rendered once for every tab; compressing them per tab undoes that.
+var compressible = []string{"text/html", "application/json", "text/plain", "image/svg+xml"}
 
 // minCompressSize is the smallest known-length body worth compressing.
 const minCompressSize = 512
@@ -150,9 +155,10 @@ var gzPool = sync.Pool{New: func() any {
 	return w
 }}
 
-// WithCompression gzips dynamic responses (HTML, SSE, JSON). It decides per response
-// once the Content-Type is known, skips responses that are already encoded (static
-// assets ship precompressed), and supports Flush so SSE keeps streaming.
+// WithCompression gzips dynamic responses (HTML, JSON), but not event streams (see
+// compressible). It decides per response once the Content-Type is known, skips
+// responses that are already encoded (static assets ship precompressed), and
+// supports Flush, so a streamed response streams.
 func WithCompression() Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

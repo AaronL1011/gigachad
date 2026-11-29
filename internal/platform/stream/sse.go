@@ -216,8 +216,8 @@ func (h *Hub) reset(buf *bytes.Buffer) {
 
 // bounds returns (init, floor, head, changed).
 func (h *Hub) bounds() (bool, uint64, uint64, <-chan struct{}) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if !h.init {
 		seq := h.proj.Seq()
 		return false, seq, seq, h.changed

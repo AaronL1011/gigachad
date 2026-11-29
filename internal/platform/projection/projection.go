@@ -29,6 +29,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/bus"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/db"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
@@ -187,7 +188,7 @@ func (p *Projector) Start(ctx context.Context, l *eventlog.Log) error {
 	if err != nil {
 		return fmt.Errorf("projection: consumer: %w", err)
 	}
-	it, err := cons.Messages(jetstream.PullMaxMessages(512))
+	it, err := cons.Messages(jetstream.PullMaxMessages(512), bus.PullExpiry, bus.PullHeartbeat)
 	if err != nil {
 		return fmt.Errorf("projection: messages: %w", err)
 	}

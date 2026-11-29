@@ -114,6 +114,9 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 				log.WarnContext(r.Context(), "projection lagging", "action", name, "seq", res.Seq)
 			}
 			cancel()
+			if d.Committed != nil {
+				d.Committed(w, res.Seq)
+			}
 		}
 
 		w.Header().Set("Cache-Control", "no-store")

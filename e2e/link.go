@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -23,7 +24,9 @@ type link struct {
 	conns map[net.Conn]struct{}
 }
 
-func newLink(t *testing.T, target string) *link {
+// newLink proxies to target; given more (other nodes of a cluster), it fails
+// over to the first that answers when target doesn't, as a load balancer would.
+func newLink(t *testing.T, target string, more ...string) *link {
 	t.Helper()
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -37,6 +40,7 @@ func newLink(t *testing.T, target string) *link {
 			r.SetURL(to)
 			r.Out.Host = r.In.Host // the app sees the address the browser used
 		},
+		Transport:     failover(append([]string{to.Host}, hosts(more)...)),
 		FlushInterval: -1, // streams pass straight through
 		ErrorLog:      nil,
 		ErrorHandler:  func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
@@ -76,4 +80,31 @@ func (l *link) set(up bool) {
 		_ = c.Close()
 		delete(l.conns, c)
 	}
+}
+
+func hosts(urls []string) []string {
+	var out []string
+	for _, u := range urls {
+		if p, err := url.Parse(u); err == nil {
+			out = append(out, p.Host)
+		}
+	}
+	return out
+}
+
+// failover dials the first of addrs that accepts.
+func failover(addrs []string) http.RoundTripper {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	var d net.Dialer
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var err error
+		for _, a := range addrs {
+			var c net.Conn
+			if c, err = d.DialContext(ctx, network, a); err == nil {
+				return c, nil
+			}
+		}
+		return nil, err
+	}
+	return tr
 }

@@ -182,6 +182,39 @@ and live updates are rendered in each tab's language.
 action, the event, the projection and every tab it streams to, plus jobs and model calls.
 In development, `/_dev/traces` draws recent traces as a waterfall.
 
+## Running as a cluster
+
+Every node runs the same binary with its own SQLite, and their embedded NATS servers
+form one JetStream cluster. Three settings turn a node into a cluster member:
+
+```sh
+APP_NATS_CLUSTER=10.0.0.1:6250                                # where this node listens for routes
+APP_NATS_ROUTES=10.0.0.1:6250,10.0.0.2:6250,10.0.0.3:6250     # every node (this one may be listed)
+APP_NATS_CLUSTER_SECRET=…                                     # the same on every node
+```
+
+Streams are kept on three nodes (`APP_NATS_REPLICAS`), so the cluster carries on when one
+fails. `APP_NATS_URL` joins an external NATS cluster instead.
+
+Put any load balancer in front: nodes need no sticky sessions. Read-your-writes follows
+a short-lived `seen` cookie, so a page served by another node waits for your last write.
+Streams resume from their cursor on whichever node they reach. Reactors, jobs, routines
+and mail run once per cluster, and rate limits are shared.
+
+`make cluster` runs three nodes on this machine behind a small load balancer at
+`localhost:8080`; kill one and the app carries on. `make bench` measures one node and
+then three, with SSE fan-out and actions per second (`cmd/loadgen`):
+
+| On one laptop (12 cores, load generator included) | 1 node | 3 nodes (R3) |
+|---|---|---|
+| Open streams, every one receiving every event | 10,000 (54 KB each) | 9,000 (58 KB each) |
+| 100 events at 10/s, 2.2 KB each: delivery p50 / p99 | 23 ms / 56 ms, none lost | 20 ms / 39 ms, none lost |
+| Writes (64 writers, read-your-writes) | 10,900/s, p99 11 ms | 7,800/s, p99 32 ms |
+
+Past about 100,000 deliveries per second the laptop's kernel runs out of socket buffers
+(it holds both ends of every stream), so these numbers are a floor. More in PLAN.md
+(From M7).
+
 ## UI kit
 
 Server-rendered markup plus a few vanilla custom elements, all CSP-strict (no inline
@@ -236,19 +269,21 @@ CSS (`data-write` controls are hidden from viewers).
 | `make new name=x` | Scaffold a module |
 | `make eval`    | Score the configured model (`APP_LLM_*`) on the agent evals |
 | `make budget`  | Build, boot and measure against the budgets below. Fails if any is over |
+| `make cluster` | Three nodes (one JetStream cluster) behind a load balancer on :8080 |
+| `make bench`   | Load test: SSE fan-out and actions/s, on one node, then three (`BENCH_FLAGS` to vary) |
 | `make build`   | Static, CGO-free binary with embedded, precompressed assets → `bin/app` |
 | `make ci`      | `check` + `test` + `budget` + `e2e` |
 
 ## Budgets (enforced)
 
-| Budget | Limit | M5 actual |
+| Budget | Limit | M7 actual |
 |--------|-------|-----------|
-| JS, first route (gzip) | 30 KB | 25.9 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys + offline) |
-| CSS, first route (gzip) | 10 KB | 4.6 KB |
-| HTML, first route (gzip) | 14 KB | 1.6 KB |
-| Binary | 30 MB | 24.4 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
-| Cold start → ready | 50 ms | ~22–35 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
-| HTML p99 (local) | 10 ms | 0.3–0.5 ms |
+| JS, first route (gzip) | 30 KB | 26.0 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys + offline + i18n) |
+| CSS, first route (gzip) | 10 KB | 4.7 KB |
+| HTML, first route (gzip) | 14 KB | 2.1 KB |
+| Binary | 30 MB | 26.8 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
+| Cold start → ready | 50 ms | ~21–28 ms, median of three boots (incl. JetStream boot, KV buckets, migrations, catch-up) |
+| HTML p99 (local) | 10 ms | 0.3–0.4 ms |
 
 The assistant adds no JavaScript: its UI is server-rendered and streamed.
 
@@ -262,6 +297,8 @@ cmd/dev            development loop
 cmd/webbuild       esbuild (Go API) → web/dist
 cmd/budget         budget enforcement
 cmd/new            module scaffolder (make new; templates in internal/tools/scaffold)
+cmd/cluster        make cluster: n nodes + a load balancer (internal/tools/cluster)
+cmd/loadgen        make bench: SSE fan-out and action throughput
 e2e/               browser tests: e2e.Start, Member/SignIn/Join/Visitor pages, Offline/Online
                    (a per-profile network cut), console-error checks
 internal/platform  kernel, config, httpx, assets, devreload
@@ -283,8 +320,10 @@ web/               styles (layered vanilla CSS), components (TS custom elements:
 ## Configuration
 
 All configuration comes from the environment (see `.env.example`): `APP_ENV`, `APP_ADDR`,
-`APP_PUBLIC_URL`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_SHUTDOWN_TIMEOUT`, `APP_NATS_URL`
-(join an external NATS cluster instead of embedding one), `APP_NODE`.
+`APP_PUBLIC_URL`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_SHUTDOWN_TIMEOUT`, `APP_NODE`;
+`APP_NATS_CLUSTER`, `APP_NATS_ROUTES`, `APP_NATS_CLUSTER_SECRET`, `APP_NATS_CLUSTER_NAME`,
+`APP_NATS_REPLICAS` (cluster the embedded NATS servers), or `APP_NATS_URL` (join an
+external NATS cluster instead of embedding one).
 
 Batteries: `APP_NAME`, `APP_SESSION_TTL` (auth); `APP_SMTP_URL`, `APP_MAIL_FROM` (email;
 without SMTP, dev and test capture mail at `/_dev/mail`); `APP_RATELIMIT`,
