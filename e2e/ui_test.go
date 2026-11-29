@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -161,6 +162,40 @@ func TestSortableList(t *testing.T) {
 	alice.Goto("/example")
 	if order(alice) != "one,two,three" {
 		t.Fatalf("saved order = %s", order(alice))
+	}
+}
+
+// Notes from before ranks existed (rank "") reorder too: live in another tab, and
+// still in the new order after a reload.
+func TestSortableListWithUnrankedNotes(t *testing.T) {
+	app := e2e.Start(t)
+	alice := app.Member(t, "alice@example.com", "Acme")
+	addNotes(t, alice, "one", "two", "three")
+	if err := app.K.DB.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE example_notes SET rank = ''`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	alice.Goto("/example").Live()
+	before := order(alice) // ties sort by ID: creation order
+	if before != "one,two,three" {
+		t.Fatalf("unranked order = %s", before)
+	}
+	tab := alice.NewTab()
+	tab.Goto("/example").Live()
+
+	alice.MustElement(`#notes > li[data-label="three"] [data-handle]`).MustFocus()
+	alice.KeyActions().Type(input.Space, input.ArrowUp, input.ArrowUp, input.Space).MustDo()
+	alice.Wait("moved", func() bool { return order(alice) == "three,one,two" })
+	tab.Wait("other tab reordered", func() bool { return order(tab) == "three,one,two" })
+	alice.Goto("/example")
+	if order(alice) != "three,one,two" {
+		t.Fatalf("after reload = %s", order(alice))
+	}
+	tab.Goto("/example")
+	if order(tab) != "three,one,two" {
+		t.Fatalf("other tab after reload = %s", order(tab))
 	}
 }
 

@@ -13,14 +13,6 @@ WHERE tenant = ? AND done = 1 ORDER BY id;
 -- name: LastRank :one
 SELECT CAST(coalesce(max(rank), '') AS TEXT) FROM example_notes WHERE tenant = ?;
 
--- name: FirstRankExcept :one
-SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes WHERE tenant = ? AND id != ?;
-
--- name: RankAfterExcept :one
--- The next rank above the given one, ignoring the note being moved.
-SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes
-WHERE tenant = ? AND rank > ? AND id != ?;
-
 -- name: SearchNotes :many
 SELECT id, title FROM example_notes
 WHERE tenant = ? AND instr(lower(title), lower(sqlc.arg(query))) > 0 ORDER BY rank, id LIMIT 8;

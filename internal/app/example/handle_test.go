@@ -1,9 +1,12 @@
 package example
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,24 +47,15 @@ func (f fakeReader) LastRank(context.Context, string) (string, error) {
 	return last, nil
 }
 
-func (f fakeReader) FirstRankExcept(_ context.Context, p store.FirstRankExceptParams) (string, error) {
-	first := ""
+func (f fakeReader) ListNotes(context.Context, string) ([]store.ListNotesRow, error) {
+	var out []store.ListNotesRow
 	for _, n := range f {
-		if n.ID != p.ID && (first == "" || n.Rank < first) {
-			first = n.Rank
-		}
+		out = append(out, store.ListNotesRow(n))
 	}
-	return first, nil
-}
-
-func (f fakeReader) RankAfterExcept(_ context.Context, p store.RankAfterExceptParams) (string, error) {
-	next := ""
-	for _, n := range f {
-		if n.ID != p.ID && n.Rank > p.Rank && (next == "" || n.Rank < next) {
-			next = n.Rank
-		}
-	}
-	return next, nil
+	slices.SortFunc(out, func(a, b store.ListNotesRow) int {
+		return cmp.Or(strings.Compare(a.Rank, b.Rank), strings.Compare(a.ID.String(), b.ID.String()))
+	})
+	return out, nil
 }
 
 func run[A any](t *testing.T, state fakeReader, fn func(*handlers) catalog.Handler[A], a A) (*catalog.Cmd, error) {
@@ -164,35 +158,100 @@ func TestCreateGoesLast(t *testing.T) {
 	}
 }
 
-func TestMoveRanksBetweenNeighbours(t *testing.T) {
-	a, b, c := id.New(), id.New(), id.New()
-	state := fakeReader{
-		a: {ID: a, Rank: "a0", Version: 1},
-		b: {ID: b, Rank: "a1", Version: 2},
-		c: {ID: c, Rank: "a2", Version: 3},
+// notes builds a fake list with these ranks, in ID order (so ties sort as listed).
+func notes(ranks ...string) (fakeReader, []id.ID) {
+	f := fakeReader{}
+	var ids []id.ID
+	for i, r := range ranks {
+		n := id.New()
+		f[n] = store.GetNoteRow{ID: n, Rank: r, Version: int64(10 + i)}
+		ids = append(ids, n)
 	}
-	move := func(h *handlers) catalog.Handler[MoveNote] { return h.move }
+	return f, ids
+}
 
-	cmd, err := run(t, state, move, MoveNote{NoteID: c, After: a}) // c between a and b
+// moveAndApply runs a move and applies its events to the fake, returning the new
+// order as indexes into ids.
+func moveAndApply(t *testing.T, f fakeReader, ids []id.ID, a MoveNote) []int {
+	t.Helper()
+	cmd, err := run(t, f, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := cmd.Events()[0].Data.(NoteMoved)
-	if e.Rank <= "a0" || e.Rank >= "a1" || cmd.Expectations()[c] != 3 {
-		t.Fatalf("moved to %q, expects %v", e.Rank, cmd.Expectations())
+	for _, e := range cmd.Events() {
+		m := e.Data.(NoteMoved)
+		if cmd.Expectations()[m.NoteID] != uint64(f[m.NoteID].Version) {
+			t.Fatalf("%v moved without expecting its version", m.NoteID)
+		}
+		n := f[m.NoteID]
+		n.Rank = m.Rank
+		f[m.NoteID] = n
+	}
+	rows, _ := f.ListNotes(t.Context(), "")
+	var out []int
+	for _, r := range rows {
+		out = append(out, slices.Index(ids, r.ID))
+	}
+	return out
+}
+
+func TestMoveRanksBetweenNeighbours(t *testing.T) {
+	f, ids := notes("a0", "a1", "a2")
+	cmd, _ := run(t, f, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, MoveNote{NoteID: ids[2], After: ids[0]})
+	if len(cmd.Events()) != 1 {
+		t.Fatalf("a plain move is one event, got %d", len(cmd.Events()))
+	}
+	if got := moveAndApply(t, f, ids, MoveNote{NoteID: ids[2], After: ids[0]}); !slices.Equal(got, []int{0, 2, 1}) {
+		t.Fatalf("order = %v", got)
+	}
+	if got := moveAndApply(t, f, ids, MoveNote{NoteID: ids[1]}); !slices.Equal(got, []int{1, 0, 2}) {
+		t.Fatalf("to the top: %v", got)
+	}
+	if got := moveAndApply(t, f, ids, MoveNote{NoteID: ids[1], After: ids[2]}); !slices.Equal(got, []int{0, 2, 1}) {
+		t.Fatalf("to the end: %v", got)
 	}
 
-	cmd, _ = run(t, state, move, MoveNote{NoteID: c}) // c first
-	if e := cmd.Events()[0].Data.(NoteMoved); e.Rank >= "a0" {
-		t.Fatalf("first = %q", e.Rank)
+	// A tie is repaired locally, not by re-ranking everything after it.
+	tf, tids := notes("a0", "a1", "a1", "a2", "a3", "a4")
+	cmd, _ = run(t, tf, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, MoveNote{NoteID: tids[0], After: tids[1]})
+	if len(cmd.Events()) != 2 {
+		t.Fatalf("tie repair: %d events, want 2 (the moved note and its tied neighbour)", len(cmd.Events()))
 	}
 
-	cmd, _ = run(t, state, move, MoveNote{NoteID: b, After: a}) // already there
+	cmd, _ = run(t, f, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, MoveNote{NoteID: ids[2], After: ids[0]})
 	if len(cmd.Events()) != 0 {
 		t.Fatalf("no-op move emitted %+v", cmd.Events())
 	}
-
-	if _, err := run(t, state, move, MoveNote{NoteID: c, After: id.New()}); catalog.AsError(err).Code != catalog.CodeNotFound {
+	if _, err := run(t, f, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, MoveNote{NoteID: ids[0], After: id.New()}); catalog.AsError(err).Code != catalog.CodeNotFound {
 		t.Fatalf("unknown neighbour: %v", err)
+	}
+}
+
+// Notes from before ranks existed all have rank "", and notes created at once can
+// tie. Moves still land where asked, repairing ranks as they go.
+func TestMoveRepairsEmptyAndTiedRanks(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		ranks []string
+		move  func(ids []id.ID) MoveNote
+		want  []int
+	}{
+		{"empty, to top", []string{"", "", ""}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[2]} }, []int{2, 0, 1}},
+		{"empty, to middle", []string{"", "", ""}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[0], After: ids[1]} }, []int{1, 0, 2}},
+		{"empty, to end", []string{"", "", ""}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[0], After: ids[2]} }, []int{1, 2, 0}},
+		{"empty then ranked", []string{"", "", "a0", "a1"}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[3], After: ids[0]} }, []int{0, 3, 1, 2}},
+		{"tie", []string{"a0", "a1", "a1", "a2"}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[0], After: ids[1]} }, []int{1, 0, 2, 3}},
+		{"tie, long tail", []string{"a0", "a0", "a1", "a2", "a3", "a4"}, func(ids []id.ID) MoveNote { return MoveNote{NoteID: ids[2]} }, []int{2, 0, 1, 3, 4, 5}},
+	} {
+		f, ids := notes(c.ranks...)
+		if got := moveAndApply(t, f, ids, c.move(ids)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: order = %v, want %v", c.name, got, c.want)
+		}
+		// And the repaired list keeps working: the last note to the top.
+		last := ids[c.want[len(c.want)-1]]
+		got := moveAndApply(t, f, ids, MoveNote{NoteID: last})
+		if got[0] != c.want[len(c.want)-1] || !slices.Equal(got[1:], c.want[:len(c.want)-1]) {
+			t.Errorf("%s: then last to top = %v", c.name, got)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
@@ -19,9 +20,8 @@ import (
 type reader interface {
 	GetNote(ctx context.Context, arg store.GetNoteParams) (store.GetNoteRow, error)
 	ListDoneNotes(ctx context.Context, tenant string) ([]store.ListDoneNotesRow, error)
+	ListNotes(ctx context.Context, tenant string) ([]store.ListNotesRow, error)
 	LastRank(ctx context.Context, tenant string) (string, error)
-	FirstRankExcept(ctx context.Context, arg store.FirstRankExceptParams) (string, error)
-	RankAfterExcept(ctx context.Context, arg store.RankAfterExceptParams) (string, error)
 }
 
 type handlers struct{ q reader }
@@ -44,38 +44,65 @@ func (h *handlers) create(ctx context.Context, c *catalog.Cmd, a CreateNote) err
 	return nil
 }
 
-// move ranks the note between its new neighbours. Two notes created at once can
-// share a rank (ties sort by ID); a note moved after one of them then goes after
-// both, which is the nearest order a rank can express.
+// move puts the note at its new place in the list as shown (rank, then ID) and
+// gives it a rank between its new neighbours. Ranks that can't order the result
+// are repaired on the way: empty ones (notes from before ranks existed) and ties
+// (two notes created at once). Usually that's one event; a repair adds one per
+// note it re-ranks, in the same atomic commit.
 func (h *handlers) move(ctx context.Context, c *catalog.Cmd, a MoveNote) error {
-	n, err := h.get(ctx, c, a.NoteID)
+	rows, err := h.q.ListNotes(ctx, c.Tenant)
 	if err != nil {
 		return err
 	}
-	var lo, hi string
-	if a.After.IsZero() {
-		if hi, err = h.q.FirstRankExcept(ctx, store.FirstRankExceptParams{Tenant: c.Tenant, ID: n.ID}); err != nil {
-			return err
+	from := slices.IndexFunc(rows, func(n store.ListNotesRow) bool { return n.ID == a.NoteID })
+	if from < 0 {
+		return catalog.NotFound("note not found")
+	}
+	moved := rows[from]
+	order := slices.Delete(slices.Clone(rows), from, from+1)
+	at := 0
+	if !a.After.IsZero() {
+		prev := slices.IndexFunc(order, func(n store.ListNotesRow) bool { return n.ID == a.After })
+		if prev < 0 {
+			return catalog.NotFound("the note to move after wasn't found")
 		}
-	} else {
-		prev, err := h.get(ctx, c, a.After)
+		at = prev + 1
+	}
+	if at == from {
+		return nil // already there
+	}
+	order = slices.Insert(order, at, moved)
+
+	// Walk the new order keeping every rank that still sorts after the previous
+	// one, and re-rank the rest (always the moved note). Past the moved note, the
+	// first kept rank means the remainder is in order already.
+	usable := func(r, prev string) bool { return r != "" && rank.Validate(r) == nil && r > prev }
+	prev := ""
+	for k, n := range order {
+		if k != at && usable(n.Rank, prev) {
+			prev = n.Rank
+			if k > at {
+				break
+			}
+			continue
+		}
+		// Fit between prev and the next rank that can stay, so a repair touches
+		// only the notes that need it.
+		hi := ""
+		for j := k + 1; j < len(order); j++ {
+			if j != at && usable(order[j].Rank, prev) {
+				hi = order[j].Rank
+				break
+			}
+		}
+		r, err := rank.Between(prev, hi)
 		if err != nil {
 			return err
 		}
-		lo = prev.Rank
-		if hi, err = h.q.RankAfterExcept(ctx, store.RankAfterExceptParams{Tenant: c.Tenant, Rank: lo, ID: n.ID}); err != nil {
-			return err
-		}
+		c.Expect(n.ID, uint64(n.Version))
+		c.Emit(n.ID, NoteMoved{NoteID: n.ID, Rank: r})
+		prev = r
 	}
-	if (lo == "" || n.Rank > lo) && (hi == "" || (n.Rank != "" && n.Rank < hi)) {
-		return nil // already there
-	}
-	r, err := rank.Between(lo, hi)
-	if err != nil {
-		return err
-	}
-	c.Expect(n.ID, uint64(n.Version))
-	c.Emit(n.ID, NoteMoved{NoteID: n.ID, Rank: r})
 	return nil
 }
 

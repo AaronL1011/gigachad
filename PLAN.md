@@ -471,6 +471,9 @@ Anything it needs that turns out to be generic is pushed back upstream.
 - **Sortable list:** pointer drag uses layout positions (not animated ones) and moves the *neighbour*, never
   the dragged item, which would lose pointer capture and focus. Keyboard: Space, arrows, Space or Escape, with
   live announcements. Without JS the handles are hidden.
+- **Moves rank against the list as shown** (rank, then ID), not neighbour lookups. Ranks that can't order the
+  result (empty ones from notes made before ranks existed, ties from concurrent creates) are repaired in the
+  same atomic commit, fitting into the gap before the next usable rank, so a repair stays local.
 - **Event log reads** use `FetchNoWait`: a waiting fetch idled out its whole timeout whenever fewer than a
   batch of messages matched (history modal, hub replay beyond the ring).
 - **Read-only:** for viewers, `[data-readonly]` controls (and ones streamed in later) are `inert`.

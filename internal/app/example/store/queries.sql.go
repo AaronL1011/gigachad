@@ -25,22 +25,6 @@ func (q *Queries) DeleteNote(ctx context.Context, arg DeleteNoteParams) error {
 	return err
 }
 
-const firstRankExcept = `-- name: FirstRankExcept :one
-SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes WHERE tenant = ? AND id != ?
-`
-
-type FirstRankExceptParams struct {
-	Tenant string
-	ID     id.ID
-}
-
-func (q *Queries) FirstRankExcept(ctx context.Context, arg FirstRankExceptParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, firstRankExcept, arg.Tenant, arg.ID)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const getNote = `-- name: GetNote :one
 SELECT id, title, done, rank, version FROM example_notes
 WHERE tenant = ? AND id = ?
@@ -184,25 +168,6 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 		return nil, err
 	}
 	return items, nil
-}
-
-const rankAfterExcept = `-- name: RankAfterExcept :one
-SELECT CAST(coalesce(min(rank), '') AS TEXT) FROM example_notes
-WHERE tenant = ? AND rank > ? AND id != ?
-`
-
-type RankAfterExceptParams struct {
-	Tenant string
-	Rank   string
-	ID     id.ID
-}
-
-// The next rank above the given one, ignoring the note being moved.
-func (q *Queries) RankAfterExcept(ctx context.Context, arg RankAfterExceptParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, rankAfterExcept, arg.Tenant, arg.Rank, arg.ID)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const renameNote = `-- name: RenameNote :exec
