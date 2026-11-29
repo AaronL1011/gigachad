@@ -47,6 +47,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/db"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/devreload"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
@@ -80,6 +81,9 @@ func (m ModuleFunc) Name() string             { return m.ID }
 func (m ModuleFunc) Register(k *Kernel) error { return m.Fn(k) }
 
 // Kernel exposes the shared services modules build on.
+// OfflinePath is the page the service worker shows for pages this device hasn't saved.
+const OfflinePath = "/offline"
+
 type Kernel struct {
 	Config config.Config
 	Log    *slog.Logger
@@ -290,6 +294,7 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	k.Projector = projection.New(k.Catalog, k.DB, k.Log)
 	k.Stream = stream.New(k.Catalog, k.Projector, k.Log)
 	k.Actions = action.New(k.Catalog, k.DB, k.Projector, k.Log)
+	k.Actions.Clock = hlc.New(cfg.Node, nil)
 	k.Reactors = reactor.New(k.Catalog, k.Projector, k.Log)
 
 	var a *assets.Assets
@@ -312,6 +317,13 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 		k.Handle("GET "+devreload.Path, r)
 		k.Go(r.Watch)
 	}
+
+	// Offline support: the service worker and the page it shows for pages this
+	// device hasn't saved.
+	k.Handle("GET "+assets.ServiceWorkerPath, a.ServiceWorker(OfflinePath))
+	k.HandleFunc("GET "+OfflinePath, func(w http.ResponseWriter, r *http.Request) {
+		httpx.Render(w, r.WithContext(ui.Unscoped(r.Context())), http.StatusOK, ui.OfflinePage())
+	})
 
 	k.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	k.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {

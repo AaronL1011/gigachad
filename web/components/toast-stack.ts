@@ -6,8 +6,9 @@ import { BaseElement, define } from "../lib/element.ts";
  * Toasts are plain markup, so they arrive the hypermedia way: an action's response
  * (errors, catalog.Success), a stream partial (ui.ToastPartial), or the flash message
  * after a no-JavaScript post. From script, call toast(). The element times them out
- * (paused while hovered or focused), dismisses them on their close button, and
- * keeps the stack in the top layer, so toasts show above modal dialogs.
+ * (paused while hovered or focused), dismisses them on their close button, shows
+ * a repeated message once, and keeps the stack in the top layer, so toasts show
+ * above modal dialogs.
  */
 
 export type ToastKind = "success" | "info" | "error";
@@ -101,6 +102,15 @@ export class ToastStack extends BaseElement {
   }
 
   #arm(t: HTMLElement): void {
+    // The same message again (a batch of queued changes refused for one reason)
+    // replaces the one showing rather than stacking up.
+    for (const old of this.querySelectorAll<HTMLElement>(".toast:not([data-leaving])")) {
+      if (old !== t && old.dataset.kind === t.dataset.kind && old.textContent === t.textContent) {
+        clearTimeout(this.#timers.get(old)?.handle);
+        this.#timers.delete(old);
+        old.remove();
+      }
+    }
     const ms = Number(t.dataset.timeout) || lifetime[t.dataset.kind ?? "info"] || 5000;
     const timer: Timer = { left: ms, since: performance.now() };
     this.#timers.set(t, timer);

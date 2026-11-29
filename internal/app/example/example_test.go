@@ -1,17 +1,24 @@
 package example_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kerneltest"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/stream"
@@ -101,7 +108,7 @@ func TestIdempotentRetry(t *testing.T) {
 	if first.Status != 200 || again.Status != 200 || !again.Duplicate || again.Seq != first.Seq {
 		t.Fatalf("first=%+v again=%+v", first, again)
 	}
-	if _, body := h.Page(t, "/example"); strings.Count(body, `class="note card`) != 1 {
+	if _, body := h.Page(t, "/example"); rows(body) != 1 {
 		t.Fatal("want exactly one note")
 	}
 }
@@ -124,7 +131,7 @@ func TestConcurrentWritersConverge(t *testing.T) {
 	}
 	wg.Wait()
 	_, body := h.Page(t, "/example")
-	if strings.Count(body, `class="note card`) != 1 {
+	if rows(body) != 1 {
 		t.Fatal("want one note")
 	}
 }
@@ -281,4 +288,97 @@ func readAll(t *testing.T, resp *http.Response) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// rows counts the notes on a page (not the prototype new ones are cloned from).
+func rows(body string) int {
+	list, _, _ := strings.Cut(body, "<template data-prototype")
+	return strings.Count(list, `class="note card`)
+}
+
+// An offline client sends how long ago each change was made (Action-Age), and the
+// account and workspace it was made in (Action-Scope). The age becomes the
+// change's clock, so a late arrival made earlier loses to what's there; the scope
+// keeps a change from landing in a session it wasn't made in.
+func TestOfflineHeaders(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	note := id.New()
+	h.MustDo(t, "notes.create.v1", map[string]any{"note_id": note, "title": "v1"})
+	_, page := h.Page(t, "/example")
+	scope := regexp.MustCompile(`data-scope="([^"]+)"`).FindStringSubmatch(page)
+	if scope == nil {
+		t.Fatal("no data-scope on the page")
+	}
+	post := func(title string, headers ...string) (int, string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"note_id": note, "title": title})
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/a/notes.rename.v1", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", id.New().String())
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		resp, err := h.Client().HTTP.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	titleNow := func() string {
+		_, body := h.Page(t, "/example")
+		return regexp.MustCompile(`data-title="([^"]*)"`).FindStringSubmatch(body)[1]
+	}
+
+	if code, body := post("v2", "Action-Scope", "someone/else"); code != http.StatusPreconditionFailed || !strings.Contains(body, `"stale"`) {
+		t.Fatalf("foreign scope: %d %s", code, body)
+	}
+	time.Sleep(300 * time.Millisecond)
+	// Made 200ms ago, after the note was created.
+	if code, body := post("v2", "Action-Scope", html.UnescapeString(scope[1]), "Action-Age", "200"); code != 200 {
+		t.Fatalf("own scope: %d %s", code, body)
+	}
+	if got := titleNow(); got != "v2" {
+		t.Fatalf("title = %q, want v2", got)
+	}
+	// Made a minute ago, before v2: it loses.
+	if code, body := post("stale", "Action-Age", "60000"); code != 200 {
+		t.Fatalf("old change: %d %s", code, body)
+	}
+	if got := titleNow(); got != "v2" {
+		t.Fatalf("an older change overwrote a newer one: title = %q", got)
+	}
+
+	// The clock is in the log: when the change was made, not when it arrived.
+	envs, err := h.K.Events.Read(t.Context(), eventlog.AggregateFilter(scopeTenant(scope[1]), note), 1, h.K.Projector.Seq())
+	if err != nil || len(envs) != 2 {
+		t.Fatalf("events: %d, %v", len(envs), err)
+	}
+	if ago := time.Since(hlc.Wall(envs[1].Clock)); ago < 200*time.Millisecond || ago > 10*time.Second {
+		t.Fatalf("v2's clock says %v ago, want about 200ms", ago)
+	}
+}
+
+func scopeTenant(scope string) string {
+	_, tenant, _ := strings.Cut(html.UnescapeString(scope), "/")
+	return tenant
+}
+
+// A change is made even when its sender has stopped waiting: a page that posts and
+// then navigates away at once (the browser cancels the request) mustn't lose it.
+func TestActionCommitsWhenTheClientLeaves(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // gone before the server even starts
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/a/notes.create.v1", strings.NewReader(`{"title":"left in a hurry"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", id.New().String())
+	h.K.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	wctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	_ = h.K.Projector.WaitFor(wctx, 1) // nobody waited for the projection
+	if _, body := h.Page(t, "/example"); !strings.Contains(body, "left in a hurry") {
+		t.Fatal("the change was dropped with the request")
+	}
 }

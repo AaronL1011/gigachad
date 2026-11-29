@@ -22,6 +22,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/db"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
@@ -35,6 +36,9 @@ type Request struct {
 	Payload []byte // JSON (from the wire)
 	Value   any    // or an already-typed action (in-process); Name may then be empty
 	Who     identity.Principal
+	// At is when the change was made, if earlier than now: an offline change
+	// synced later. It sets the action's clock (catalog.Cmd.Clock).
+	At time.Time
 }
 
 // Result describes what an action committed.
@@ -57,11 +61,13 @@ type Dispatcher struct {
 	MaxAttempts int
 	// Limiter enforces per-action rate limits (catalog.RateLimit).
 	Limiter limit.Limiter
+	// Clock stamps actions for last-writer-wins merges (the kernel names it after the node).
+	Clock *hlc.Clock
 }
 
 // New creates a dispatcher. It can't dispatch until Attach provides the event log.
 func New(c *catalog.Catalog, d *db.DB, p *projection.Projector, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10, Limiter: limit.Unlimited{}}
+	return &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10, Limiter: limit.Unlimited{}, Clock: hlc.New("", nil)}
 }
 
 // Attach wires the event log once the bus is up.
@@ -116,6 +122,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 		req.ID = id.New()
 	}
 	res := Result{ActionID: req.ID}
+	clock := d.Clock.Now()
+	if !req.At.IsZero() {
+		clock = d.Clock.At(req.At)
+	}
 
 	if seq, err := projection.ActionSeq(ctx, d.db.R, req.Who.Tenant, req.ID.String()); err != nil {
 		return res, err
@@ -126,6 +136,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 
 	for attempt := 1; ; attempt++ {
 		cmd := catalog.NewCmd(d.cat, req.ID, def.Name, req.Who, time.Now().UTC())
+		cmd.Clock = clock
 		if err := def.Handle(ctx, cmd, v); err != nil {
 			return res, err
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
@@ -58,12 +59,21 @@ func (f fakeReader) ListNotes(context.Context, string) ([]store.ListNotesRow, er
 	return out, nil
 }
 
+var testClock = hlc.New("test", nil)
+
 func run[A any](t *testing.T, state fakeReader, fn func(*handlers) catalog.Handler[A], a A) (*catalog.Cmd, error) {
+	t.Helper()
+	return runAt(t, testClock.Now(), state, fn, a)
+}
+
+// runAt runs an action stamped with clock (when it was made).
+func runAt[A any](t *testing.T, clock string, state fakeReader, fn func(*handlers) catalog.Handler[A], a A) (*catalog.Cmd, error) {
 	t.Helper()
 	c := catalog.New()
 	h := &handlers{q: state}
 	register(c, h)
 	cmd := catalog.NewCmd(c, id.New(), "test", identity.Principal{Actor: "tester", Tenant: "t1", Role: identity.Member}, time.Now())
+	cmd.Clock = clock
 	err := fn(h)(t.Context(), cmd, a)
 	if err == nil {
 		err = cmd.Err()
@@ -253,5 +263,36 @@ func TestMoveRepairsEmptyAndTiedRanks(t *testing.T) {
 		if got[0] != c.want[len(c.want)-1] || !slices.Equal(got[1:], c.want[:len(c.want)-1]) {
 			t.Errorf("%s: then last to top = %v", c.name, got)
 		}
+	}
+}
+
+// A change made offline before someone else's, but synced after it, loses on that
+// field and leaves the others alone.
+func TestLateChangesLoseToLaterOnes(t *testing.T) {
+	t1, t2, t3 := testClock.Now(), testClock.Now(), testClock.Now()
+	n, other := id.New(), id.New()
+	f := fakeReader{ // renamed and moved at t3, done last set at t1
+		n:     {ID: n, Title: "theirs", Rank: "a1", Version: 7, TitleClock: t3, DoneClock: t1, RankClock: t3},
+		other: {ID: other, Title: "other", Rank: "a0", Version: 2},
+	}
+	late := func(cmd *catalog.Cmd, err error) int {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(cmd.Events())
+	}
+	// Made at t2, arriving now.
+	if n := late(runAt(t, t2, f, func(h *handlers) catalog.Handler[RenameNote] { return h.rename }, RenameNote{NoteID: n, Title: "mine"})); n != 0 {
+		t.Fatal("a late rename overwrote a later one")
+	}
+	if n := late(runAt(t, t2, f, func(h *handlers) catalog.Handler[MoveNote] { return h.move }, MoveNote{NoteID: n})); n != 0 {
+		t.Fatal("a late move overrode a later one")
+	}
+	if n := late(runAt(t, t2, f, func(h *handlers) catalog.Handler[SetNoteDone] { return h.setDone }, SetNoteDone{NoteID: n, Done: true})); n != 1 {
+		t.Fatal("done was last set before t2, so the change should apply")
+	}
+	if n := late(run(t, f, func(h *handlers) catalog.Handler[RenameNote] { return h.rename }, RenameNote{NoteID: n, Title: "mine"})); n != 1 {
+		t.Fatal("a newer rename should win")
 	}
 }

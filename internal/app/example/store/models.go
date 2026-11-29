@@ -9,12 +9,15 @@ import (
 )
 
 type ExampleNote struct {
-	Tenant    string
-	ID        id.ID
-	Title     string
-	Done      bool
-	Version   int64
-	CreatedAt string
-	UpdatedAt string
-	Rank      string
+	Tenant     string
+	ID         id.ID
+	Title      string
+	Done       bool
+	Version    int64
+	CreatedAt  string
+	UpdatedAt  string
+	Rank       string
+	TitleClock string
+	DoneClock  string
+	RankClock  string
 }

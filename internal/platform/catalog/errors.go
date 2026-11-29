@@ -19,6 +19,7 @@ const (
 	CodeForbidden    Code = "forbidden"
 	CodeUnauthorized Code = "unauthorized"
 	CodeConflict     Code = "conflict"
+	CodeStale        Code = "stale" // made under another account or workspace (offline outbox)
 	CodeTooMany      Code = "too_many"
 	CodeUnavailable  Code = "unavailable"
 	CodeInternal     Code = "internal"
@@ -62,6 +63,8 @@ func (e *Error) Status() int {
 		return http.StatusForbidden
 	case CodeUnauthorized:
 		return http.StatusUnauthorized
+	case CodeStale:
+		return http.StatusPreconditionFailed
 	case CodeConflict:
 		return http.StatusConflict
 	case CodeTooMany:

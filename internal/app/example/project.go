@@ -11,28 +11,29 @@ import (
 )
 
 // Projections apply facts to the read model. They're deterministic, they don't
-// validate, and they touch only this module's tables.
+// validate, and they touch only this module's tables. Each mergeable field keeps
+// the clock of its last write (e.Clock), which handlers compare with Cmd.Newer.
 
 func project(p *projection.Projector) {
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteCreated]) error {
 		return store.New(tx).InsertNote(ctx, store.InsertNoteParams{
 			Tenant: e.Tenant, ID: e.Data.NoteID, Title: e.Data.Title, Rank: e.Data.Rank,
-			Version: int64(e.Seq), CreatedAt: ts(e.Time), UpdatedAt: ts(e.Time),
+			Version: int64(e.Seq), CreatedAt: ts(e.Time), UpdatedAt: ts(e.Time), Clock: e.Clock,
 		})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteRenamed]) error {
 		return store.New(tx).RenameNote(ctx, store.RenameNoteParams{
-			Title: e.Data.Title, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
+			Title: e.Data.Title, Clock: e.Clock, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
 		})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteDoneSet]) error {
 		return store.New(tx).SetNoteDone(ctx, store.SetNoteDoneParams{
-			Done: e.Data.Done, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
+			Done: e.Data.Done, Clock: e.Clock, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
 		})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteMoved]) error {
 		return store.New(tx).SetNoteRank(ctx, store.SetNoteRankParams{
-			Rank: e.Data.Rank, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
+			Rank: e.Data.Rank, Clock: e.Clock, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
 		})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteDeleted]) error {

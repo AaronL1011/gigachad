@@ -1,8 +1,8 @@
 /**
  * Form behaviours for action forms (ui.ActionForm), declared with data attributes:
  *
- *   data-reset   clear the form after its action succeeds
- *   data-close   close the enclosing <dialog> after its action succeeds
+ *   data-reset   clear the form after its action succeeds (or is queued, offline.ts)
+ *   data-close   close the enclosing <dialog> after its action succeeds (or is queued)
  *
  * Field errors (422) are shown on the inputs they name: the browser's validation
  * message, plus aria-invalid until the input changes. When every error has an input,
@@ -23,14 +23,16 @@ type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
 export function installForms(): void {
   readOnly();
+  const done = (form: HTMLFormElement | null): void => {
+    if (form?.hasAttribute("data-reset")) form.reset();
+    if (form?.hasAttribute("data-close")) form.closest("dialog")?.close();
+  };
   document.addEventListener("htmx:after:request", (e) => {
     const { ctx } = (e as CustomEvent<{ ctx: Ctx }>).detail;
-    const form = ctx.sourceElement.closest("form");
     const status = ctx.response?.status ?? 0;
-    if (!form || status < 200 || status >= 300) return;
-    if (form.hasAttribute("data-reset")) form.reset();
-    if (form.hasAttribute("data-close")) form.closest("dialog")?.close();
+    if (status >= 200 && status < 300) done(ctx.sourceElement.closest("form"));
   });
+  document.addEventListener("action:queued", (e) => done((e.target as Element).closest("form")));
 
   document.addEventListener("htmx:before:swap", (e) => {
     const { ctx } = (e as CustomEvent<{ ctx: Ctx }>).detail;
@@ -38,19 +40,11 @@ export function installForms(): void {
     if (ctx.response?.status !== 422 || !form || !ctx.text) return;
     const tpl = document.createElement("template");
     tpl.innerHTML = ctx.text;
-    const fields = tpl.content.querySelectorAll<HTMLElement>("[data-field]");
-    let shown = 0;
-    let first: Control | undefined;
-    for (const f of fields) {
-      const el = form.elements.namedItem(f.dataset.field ?? "");
-      if (!isControl(el) || el.type === "hidden") continue;
-      el.setCustomValidity(f.dataset.msg ?? "is invalid");
-      el.setAttribute("aria-invalid", "true");
-      first ??= el;
-      shown++;
+    const fields: Record<string, string> = {};
+    for (const f of tpl.content.querySelectorAll<HTMLElement>("[data-field]")) {
+      fields[f.dataset.field ?? ""] = f.dataset.msg ?? "is invalid";
     }
-    first?.reportValidity();
-    if (fields.length > 0 && shown === fields.length) e.preventDefault(); // no toast needed
+    if (showFieldErrors(form, fields)) e.preventDefault(); // no toast needed
   });
 
   const clear = (e: Event): void => {
@@ -74,6 +68,26 @@ export function installForms(): void {
       e.target.form.requestSubmit();
     }
   });
+}
+
+/**
+ * Show field errors on the form's inputs. True if every one found its input, so
+ * no toast is needed.
+ */
+export function showFieldErrors(form: HTMLFormElement, fields: Record<string, string>): boolean {
+  const names = Object.keys(fields);
+  let shown = 0;
+  let first: Control | undefined;
+  for (const name of names) {
+    const el = form.elements.namedItem(name);
+    if (!isControl(el) || el.type === "hidden") continue;
+    el.setCustomValidity(fields[name] || "is invalid");
+    el.setAttribute("aria-invalid", "true");
+    first ??= el;
+    shown++;
+  }
+  first?.reportValidity();
+  return names.length > 0 && shown === names.length;
 }
 
 function isControl(el: unknown): el is Control {

@@ -1,9 +1,12 @@
 package assets
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -114,5 +117,48 @@ func TestDevModeReload(t *testing.T) {
 	}
 	if cc := get(t, a, a.URL("app.css"), "").Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Fatalf("dev cache-control %q", cc)
+	}
+}
+
+func TestServiceWorker(t *testing.T) {
+	fsys := testFS()
+	fsys["sw.js"] = &fstest.MapFile{Data: []byte("/*sw*/")}
+	a, _ := New(fsys, false)
+	h := a.ServiceWorker("/offline")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ServiceWorkerPath, nil))
+	body := rec.Body.String()
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-cache" || !strings.HasSuffix(body, "/*sw*/") {
+		t.Fatalf("got %d %q: %s", rec.Code, rec.Header().Get("Cache-Control"), body)
+	}
+	m := regexp.MustCompile(`^self\.VERSION="([0-9a-f]{10})";self\.PRECACHE=(\[.*?\]);`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no preamble: %s", body)
+	}
+	var urls []string
+	if err := json.Unmarshal([]byte(m[2]), &urls); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/offline", a.URL("app.css"), a.URL("app.js")}
+	slices.Sort(want)
+	if !slices.Equal(urls, want) { // not the worker itself, speculation rules or robots.txt
+		t.Fatalf("precache = %v, want %v", urls, want)
+	}
+
+	// A deploy (new asset hashes) is a new worker.
+	fsys["app.css"] = &fstest.MapFile{Data: []byte("body{color:red}")}
+	b, _ := New(fsys, false)
+	rec2 := httptest.NewRecorder()
+	b.ServiceWorker("/offline").ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, ServiceWorkerPath, nil))
+	if rec2.Header().Get("ETag") == rec.Header().Get("ETag") {
+		t.Fatal("same version after the assets changed")
+	}
+
+	// No built worker (web not built): not found.
+	c, _ := New(testFS(), false)
+	rec3 := httptest.NewRecorder()
+	c.ServiceWorker().ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, ServiceWorkerPath, nil))
+	if rec3.Code != http.StatusNotFound {
+		t.Fatalf("without sw.js: %d", rec3.Code)
 	}
 }

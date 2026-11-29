@@ -19,6 +19,9 @@ type Cmd struct {
 	Tenant     string
 	Role       identity.Role // the actor's role in Tenant (identity.System for trusted code)
 	Now        time.Time
+	// Clock stamps this action's events (an hlc.Timestamp). It records when the
+	// change was made, which for an offline change synced later is in the past.
+	Clock string
 
 	cat     *Catalog
 	expects map[id.ID]uint64
@@ -72,6 +75,14 @@ func (c *Cmd) Emit(agg id.ID, event any) {
 	}
 	c.events = append(c.events, Pending{Aggregate: agg, Name: def.Name, Data: event})
 }
+
+// Newer reports whether this action was made after a write stamped clock, so it
+// should win a last-writer-wins merge. Handlers keep a clock per mergeable field:
+//
+//	if !c.Newer(n.TitleClock) {
+//		return nil // someone renamed it later; keep theirs
+//	}
+func (c *Cmd) Newer(clock string) bool { return c.Clock > clock }
 
 // Events returns what the handler emitted.
 func (c *Cmd) Events() []Pending { return c.events }

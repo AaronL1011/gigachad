@@ -109,13 +109,21 @@ type NoteMoved struct {
 }
 
 func register(c *catalog.Catalog, h *handlers) {
-	catalog.DefineAction(c, "notes.create.v1", h.create, catalog.Doc("Create a note"))
-	catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Doc("Rename a note"))
-	catalog.DefineAction(c, "notes.set_done.v1", h.setDone, catalog.Doc("Mark a note done or not done"))
-	catalog.DefineAction(c, "notes.delete.v1", h.delete, catalog.Doc("Delete a note"))
+	// Offline: these apply at once in the page and queue while offline (the synced
+	// collection "notes" in views.templ). Clear done needs the server: it acts on
+	// whatever is done when it runs.
+	catalog.DefineAction(c, "notes.create.v1", h.create, catalog.Doc("Create a note"),
+		catalog.Offline(catalog.Insert("notes", "note_id")))
+	catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Doc("Rename a note"),
+		catalog.Offline(catalog.Update("notes", "note_id")))
+	catalog.DefineAction(c, "notes.set_done.v1", h.setDone, catalog.Doc("Mark a note done or not done"),
+		catalog.Offline(catalog.Update("notes", "note_id")))
+	catalog.DefineAction(c, "notes.delete.v1", h.delete, catalog.Doc("Delete a note"),
+		catalog.Offline(catalog.Delete("notes", "note_id")))
 	catalog.DefineAction(c, "notes.clear_done.v1", h.clearDone, catalog.Doc("Delete all done notes"),
 		catalog.Success("Cleared done notes"))
-	catalog.DefineAction(c, "notes.move.v1", h.move, catalog.Doc("Move a note to just after another one, or to the top"))
+	catalog.DefineAction(c, "notes.move.v1", h.move, catalog.Doc("Move a note to just after another one, or to the top"),
+		catalog.Offline(catalog.Move("notes", "note_id", "after")))
 
 	catalog.DefineEvent[NoteCreated](c, "notes.created.v1")
 	catalog.DefineEvent[NoteRenamed](c, "notes.renamed.v1")

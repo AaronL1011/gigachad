@@ -85,3 +85,47 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("props = %v", s.Properties)
 	}
 }
+
+type Paint struct {
+	ID    id.ID  `json:"id"`
+	Color string `json:"color"`
+}
+
+type Burn struct {
+	ID id.ID `json:"id"`
+}
+
+func TestOfflineActions(t *testing.T) {
+	c := catalog.New()
+	noop := func(_ context.Context, _ *catalog.Cmd, _ Paint) error { return nil }
+	catalog.DefineAction(c, "things.paint.v1", noop, catalog.Offline(catalog.Update("things", "id")))
+	catalog.DefineAction(c, "things.burn.v1", func(_ context.Context, _ *catalog.Cmd, _ Burn) error { return nil })
+	b, err := TypeScript(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := string(b)
+	if !strings.Contains(ts, `"things.paint.v1": {"collection":"things","kind":"update","id":"id"},`) {
+		t.Errorf("offline op missing in:\n%s", ts)
+	}
+	if _, rest, _ := strings.Cut(ts, "export const offline"); strings.Contains(rest, "things.burn.v1") {
+		t.Error("an online-only action is listed as offline")
+	}
+
+	// Mistakes fail at startup, not in a browser later.
+	for name, op := range map[string]catalog.OfflineOp{
+		"unknown id field":   catalog.Update("things", "nope"),
+		"bad collection":     catalog.Update("Things!", "id"),
+		"move without after": catalog.Move("things", "id", ""),
+		"unknown kind":       {Collection: "things", Kind: "upsert", ID: "id"},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: no panic", name)
+				}
+			}()
+			catalog.DefineAction(catalog.New(), "things.bad.v1", noop, catalog.Offline(op))
+		}()
+	}
+}

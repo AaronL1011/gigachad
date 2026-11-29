@@ -98,6 +98,7 @@ func (a *Auth) confirmMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer") // the URL carries the token
+	w.Header().Set("Cache-Control", "no-store")      // nor kept offline by the service worker
 	httpx.Render(w, r, http.StatusOK, confirmPage(mt.Email, token))
 }
 

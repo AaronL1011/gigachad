@@ -20,9 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,9 @@ type ActionDef struct {
 	// Success, if set, is shown to the user after the action commits (a toast with
 	// JavaScript, a flash message on the next page without).
 	Success string
+	// Offline, if set, lets clients queue the action while offline and show its
+	// effect at once (see Offline).
+	Offline *OfflineOp
 
 	decode func([]byte) (any, error)
 	check  func(any) (any, error)
@@ -105,6 +110,7 @@ type options struct {
 	internal bool
 	limit    *limit.Rate
 	success  string
+	offline  *OfflineOp
 }
 
 // Doc attaches a human (and agent) readable description.
@@ -124,6 +130,51 @@ func RateLimit(n int, per time.Duration) Option {
 // Success sets the message shown when the action succeeds, e.g. "Invite sent".
 // Most actions need none: their effect is visible as it streams in.
 func Success(msg string) Option { return func(o *options) { o.success = msg } }
+
+// OfflineOp says how a client applies an action to a synced collection before the
+// server has it: optimistically, and from the outbox while offline. The server
+// still decides; clients show its answer once it arrives.
+type OfflineOp struct {
+	Collection string `json:"collection"`      // the collection's name (data-collection in markup)
+	Kind       string `json:"kind"`            // insert, update, delete or move
+	ID         string `json:"id"`              // the payload field naming the item
+	After      string `json:"after,omitempty"` // move: the field naming the item it follows
+}
+
+// Offline kinds.
+const (
+	OfflineInsert = "insert" // add an item (the ID defaults to the action ID)
+	OfflineUpdate = "update" // set the payload's other fields on the item
+	OfflineDelete = "delete" // remove the item
+	OfflineMove   = "move"   // place the item after another, or first
+)
+
+// Offline marks an action as safe to queue offline. Its changes should merge by
+// last-writer-wins (Cmd.Newer), since a queued change can arrive long after it was
+// made. Use with Insert, Update, Delete or Move:
+//
+//	catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Offline(catalog.Update("notes", "note_id")))
+func Offline(op OfflineOp) Option { return func(o *options) { o.offline = &op } }
+
+// Insert adds an item to collection; id is the payload field with its ID.
+func Insert(collection, id string) OfflineOp {
+	return OfflineOp{Collection: collection, Kind: OfflineInsert, ID: id}
+}
+
+// Update sets the payload's other fields on the item named by id.
+func Update(collection, id string) OfflineOp {
+	return OfflineOp{Collection: collection, Kind: OfflineUpdate, ID: id}
+}
+
+// Delete removes the item named by id.
+func Delete(collection, id string) OfflineOp {
+	return OfflineOp{Collection: collection, Kind: OfflineDelete, ID: id}
+}
+
+// Move places the item named by id right after the one named by after (first if empty).
+func Move(collection, id, after string) OfflineOp {
+	return OfflineOp{Collection: collection, Kind: OfflineMove, ID: id, After: after}
+}
 
 // Catalog holds every registered action and event.
 type Catalog struct {
@@ -155,8 +206,12 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 	if roles == nil {
 		roles = identity.Writers
 	}
+	if o.offline != nil {
+		mustOffline(t, name, *o.offline)
+	}
 	def := &ActionDef{
 		Name: name, Doc: o.doc, Type: t, Roles: roles, Internal: o.internal, Limit: o.limit, Success: o.success,
+		Offline: o.offline,
 		check: func(v any) (any, error) {
 			a, ok := v.(A)
 			if !ok {
@@ -284,6 +339,48 @@ func mustStruct(t reflect.Type, name string) {
 	if t.Kind() != reflect.Struct {
 		panic(fmt.Sprintf("catalog: %q must be a struct type, got %s", name, t))
 	}
+}
+
+var collectionRe = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
+func mustOffline(t reflect.Type, name string, op OfflineOp) {
+	fail := func(msg string) { panic(fmt.Sprintf("catalog: %s: Offline: %s", name, msg)) }
+	if !collectionRe.MatchString(op.Collection) {
+		fail(fmt.Sprintf("collection %q must be lower-case letters, digits, - or _", op.Collection))
+	}
+	if !slices.Contains([]string{OfflineInsert, OfflineUpdate, OfflineDelete, OfflineMove}, op.Kind) {
+		fail("unknown kind " + strconv.Quote(op.Kind))
+	}
+	fields := jsonFields(t)
+	if !fields[op.ID] {
+		fail(fmt.Sprintf("%s has no field %q", t, op.ID))
+	}
+	if op.Kind == OfflineMove && !fields[op.After] {
+		fail(fmt.Sprintf("%s has no field %q", t, op.After))
+	}
+}
+
+func jsonFields(t reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.Type.Kind() == reflect.Struct {
+			maps.Copy(out, jsonFields(f.Type))
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch name {
+		case "-":
+			continue
+		case "":
+			name = f.Name
+		}
+		out[name] = true
+	}
+	return out
 }
 
 func apply(opts []Option) options {

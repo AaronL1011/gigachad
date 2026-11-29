@@ -15,6 +15,10 @@ import (
 // Handlers decide. They read the projection, declare the version they decided on,
 // and emit events. If another writer got there first, the dispatcher re-runs them on
 // fresh state.
+//
+// Rename, done and move can be queued offline and arrive late, so each merges by
+// last-writer-wins per field: a change older than the field's last write is a
+// no-op (c.Newer). Deletes always win; a late change to a deleted note is refused.
 
 // reader is the read side handlers need (an interface, so tests can fake it).
 type reader interface {
@@ -59,6 +63,9 @@ func (h *handlers) move(ctx context.Context, c *catalog.Cmd, a MoveNote) error {
 		return catalog.NotFound("note not found")
 	}
 	moved := rows[from]
+	if !c.Newer(moved.RankClock) {
+		return nil // moved again since this was decided; the later move stands
+	}
 	order := slices.Delete(slices.Clone(rows), from, from+1)
 	at := 0
 	if !a.After.IsZero() {
@@ -111,8 +118,8 @@ func (h *handlers) rename(ctx context.Context, c *catalog.Cmd, a RenameNote) err
 	if err != nil {
 		return err
 	}
-	if n.Title == a.Title {
-		return nil // no change, no event
+	if n.Title == a.Title || !c.Newer(n.TitleClock) {
+		return nil // no change, or renamed later by someone else
 	}
 	c.Expect(n.ID, uint64(n.Version))
 	c.Emit(n.ID, NoteRenamed{NoteID: n.ID, Title: a.Title})
@@ -124,7 +131,7 @@ func (h *handlers) setDone(ctx context.Context, c *catalog.Cmd, a SetNoteDone) e
 	if err != nil {
 		return err
 	}
-	if n.Done == a.Done {
+	if n.Done == a.Done || !c.Newer(n.DoneClock) {
 		return nil
 	}
 	c.Expect(n.ID, uint64(n.Version))

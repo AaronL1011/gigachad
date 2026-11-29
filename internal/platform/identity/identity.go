@@ -50,6 +50,16 @@ func (p Principal) Authenticated() bool { return p.Actor != "" }
 // InTenant reports whether the principal acts within a tenant.
 func (p Principal) InTenant() bool { return p.Tenant != "" && p.Role != "" }
 
+// Scope names who and where, "<actor>/<tenant>" ("" for a visitor). Pages carry it
+// (<body data-scope>) so offline state made under one scope is never sent, or
+// shown, under another.
+func (p Principal) Scope() string {
+	if !p.Authenticated() {
+		return ""
+	}
+	return p.Actor + "/" + p.Tenant
+}
+
 // Resolver derives a Principal from a request. A signed-out visitor is the zero
 // Principal with a nil error; an error means identity couldn't be determined.
 type Resolver func(r *http.Request) (Principal, error)

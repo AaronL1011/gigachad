@@ -27,6 +27,25 @@ const Path = "/a/"
 // MaxBody bounds action payloads.
 const MaxBody = 1 << 20
 
+// Headers the offline outbox sends with a queued action.
+const (
+	// HeaderAge is how long ago (ms, by the client's clock) the change was made.
+	// Only the client's clock rate matters, not its setting, so a device whose clock
+	// is wrong still merges fairly.
+	HeaderAge = "Action-Age"
+	// HeaderScope is the identity.Principal.Scope the change was made as. If the session
+	// is now someone else, or another workspace, the action is refused with 412
+	// rather than applied in the wrong place.
+	HeaderScope = "Action-Scope"
+)
+
+// CommitTimeout bounds an action's run once received, whether or not the client
+// is still waiting for the answer.
+const CommitTimeout = 10 * time.Second
+
+// MaxAge bounds HeaderAge: older changes are treated as made MaxAge ago.
+const MaxAge = 30 * 24 * time.Hour
+
 // Views renders action outcomes as HTML.
 type Views struct {
 	// Error renders a fragment for htmx callers (an error toast).
@@ -44,7 +63,7 @@ type Views struct {
 // Handler serves POST /a/{name}. It's content-negotiated:
 //
 //	htmx (HX-Request)   → 200 with an empty body (or a success toast), or an error toast with 4xx
-//	JSON (Accept/body)  → {"action_id","seq","duplicate"} or {"error":{…}}
+//	JSON (Accept/body)  → {"action_id","seq","duplicate"[,"message"]} or {"error":{…}}
 //	plain HTML form     → 303 to _next / Referer (with a flash message), or an error page
 //
 // The Idempotency-Key header (or a _key form field) carries the action ID. A repeat
@@ -66,8 +85,18 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 			return
 		}
 		who, _ := identity.From(r.Context()) // a visitor is the zero principal; Authorize decides
+		if s := r.Header.Get(HeaderScope); s != "" && s != who.Scope() {
+			respondErr(w, r, kind, v, &catalog.Error{
+				Code: catalog.CodeStale, Message: "This change was made in another account or workspace.",
+			})
+			return
+		}
 
-		res, err := d.Dispatch(r.Context(), Request{Name: name, ID: key, Payload: payload, Who: who})
+		// A change, once sent, is made even if the client stops waiting (it
+		// navigated away straight after): a half-cancelled commit would drop it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), CommitTimeout)
+		defer cancel()
+		res, err := d.Dispatch(ctx, Request{Name: name, ID: key, Payload: payload, Who: who, At: madeAt(r)})
 		if err != nil {
 			if e := catalog.AsError(err); e.Code == catalog.CodeInternal {
 				log.ErrorContext(r.Context(), "action failed", "action", name, "err", err)
@@ -94,7 +123,11 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 			w.Header().Set("Content-Length", "0")
 			w.WriteHeader(http.StatusOK)
 		case kind == kindJSON:
-			writeJSON(w, http.StatusOK, map[string]any{"action_id": res.ActionID, "seq": res.Seq, "duplicate": res.Duplicate})
+			out := map[string]any{"action_id": res.ActionID, "seq": res.Seq, "duplicate": res.Duplicate}
+			if def.Success != "" {
+				out["message"] = def.Success
+			}
+			writeJSON(w, http.StatusOK, out)
 		default:
 			if def.Success != "" {
 				httpx.SetFlash(w, httpx.Flash{Kind: "success", Text: def.Success})
@@ -102,6 +135,15 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 			http.Redirect(w, r, next, http.StatusSeeOther)
 		}
 	})
+}
+
+// madeAt reads HeaderAge: zero (now) without it.
+func madeAt(r *http.Request) time.Time {
+	ms, err := strconv.ParseInt(r.Header.Get(HeaderAge), 10, 64)
+	if err != nil || ms <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(-min(time.Duration(ms)*time.Millisecond, MaxAge))
 }
 
 type respKind int

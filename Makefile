@@ -47,6 +47,7 @@ check: gen node_modules ## Formatting, lint, types, vulnerabilities
 	@$(TOOLS) golangci-lint run ./...
 	@echo "→ tsc (TypeScript 7) + biome"
 	@$(NODE_BIN)/tsc -p tsconfig.json
+	@$(NODE_BIN)/tsc -p web/sw/tsconfig.json
 	@$(NODE_BIN)/biome ci web
 	@echo "→ govulncheck"
 	@$(TOOLS) govulncheck ./...

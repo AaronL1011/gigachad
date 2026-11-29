@@ -26,7 +26,7 @@ func (q *Queries) DeleteNote(ctx context.Context, arg DeleteNoteParams) error {
 }
 
 const getNote = `-- name: GetNote :one
-SELECT id, title, done, rank, version FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
 WHERE tenant = ? AND id = ?
 `
 
@@ -36,11 +36,14 @@ type GetNoteParams struct {
 }
 
 type GetNoteRow struct {
-	ID      id.ID
-	Title   string
-	Done    bool
-	Rank    string
-	Version int64
+	ID         id.ID
+	Title      string
+	Done       bool
+	Rank       string
+	Version    int64
+	TitleClock string
+	DoneClock  string
+	RankClock  string
 }
 
 func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (GetNoteRow, error) {
@@ -52,13 +55,17 @@ func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (GetNoteRow, e
 		&i.Done,
 		&i.Rank,
 		&i.Version,
+		&i.TitleClock,
+		&i.DoneClock,
+		&i.RankClock,
 	)
 	return i, err
 }
 
 const insertNote = `-- name: InsertNote :exec
-INSERT INTO example_notes (tenant, id, title, done, rank, version, created_at, updated_at)
-VALUES (?, ?, ?, 0, ?, ?, ?, ?)
+INSERT INTO example_notes (tenant, id, title, done, rank, version, created_at, updated_at,
+                           title_clock, done_clock, rank_clock)
+VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?8, ?8, ?8)
 `
 
 type InsertNoteParams struct {
@@ -69,6 +76,7 @@ type InsertNoteParams struct {
 	Version   int64
 	CreatedAt string
 	UpdatedAt string
+	Clock     string
 }
 
 func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
@@ -80,6 +88,7 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 		arg.Version,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.Clock,
 	)
 	return err
 }
@@ -129,16 +138,19 @@ func (q *Queries) ListDoneNotes(ctx context.Context, tenant string) ([]ListDoneN
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT id, title, done, rank, version FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
 WHERE tenant = ? ORDER BY rank, id
 `
 
 type ListNotesRow struct {
-	ID      id.ID
-	Title   string
-	Done    bool
-	Rank    string
-	Version int64
+	ID         id.ID
+	Title      string
+	Done       bool
+	Rank       string
+	Version    int64
+	TitleClock string
+	DoneClock  string
+	RankClock  string
 }
 
 func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow, error) {
@@ -156,6 +168,9 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 			&i.Done,
 			&i.Rank,
 			&i.Version,
+			&i.TitleClock,
+			&i.DoneClock,
+			&i.RankClock,
 		); err != nil {
 			return nil, err
 		}
@@ -171,12 +186,15 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 }
 
 const renameNote = `-- name: RenameNote :exec
-UPDATE example_notes SET title = ?, version = ?, updated_at = ?
-WHERE tenant = ? AND id = ?
+UPDATE example_notes
+SET title = ?1, title_clock = max(title_clock, CAST(?2 AS TEXT)),
+    version = ?3, updated_at = ?4
+WHERE tenant = ?5 AND id = ?6
 `
 
 type RenameNoteParams struct {
 	Title     string
+	Clock     string
 	Version   int64
 	UpdatedAt string
 	Tenant    string
@@ -186,6 +204,7 @@ type RenameNoteParams struct {
 func (q *Queries) RenameNote(ctx context.Context, arg RenameNoteParams) error {
 	_, err := q.db.ExecContext(ctx, renameNote,
 		arg.Title,
+		arg.Clock,
 		arg.Version,
 		arg.UpdatedAt,
 		arg.Tenant,
@@ -233,12 +252,15 @@ func (q *Queries) SearchNotes(ctx context.Context, arg SearchNotesParams) ([]Sea
 }
 
 const setNoteDone = `-- name: SetNoteDone :exec
-UPDATE example_notes SET done = ?, version = ?, updated_at = ?
-WHERE tenant = ? AND id = ?
+UPDATE example_notes
+SET done = ?1, done_clock = max(done_clock, CAST(?2 AS TEXT)),
+    version = ?3, updated_at = ?4
+WHERE tenant = ?5 AND id = ?6
 `
 
 type SetNoteDoneParams struct {
 	Done      bool
+	Clock     string
 	Version   int64
 	UpdatedAt string
 	Tenant    string
@@ -248,6 +270,7 @@ type SetNoteDoneParams struct {
 func (q *Queries) SetNoteDone(ctx context.Context, arg SetNoteDoneParams) error {
 	_, err := q.db.ExecContext(ctx, setNoteDone,
 		arg.Done,
+		arg.Clock,
 		arg.Version,
 		arg.UpdatedAt,
 		arg.Tenant,
@@ -257,12 +280,15 @@ func (q *Queries) SetNoteDone(ctx context.Context, arg SetNoteDoneParams) error 
 }
 
 const setNoteRank = `-- name: SetNoteRank :exec
-UPDATE example_notes SET rank = ?, version = ?, updated_at = ?
-WHERE tenant = ? AND id = ?
+UPDATE example_notes
+SET rank = ?1, rank_clock = max(rank_clock, CAST(?2 AS TEXT)),
+    version = ?3, updated_at = ?4
+WHERE tenant = ?5 AND id = ?6
 `
 
 type SetNoteRankParams struct {
 	Rank      string
+	Clock     string
 	Version   int64
 	UpdatedAt string
 	Tenant    string
@@ -272,6 +298,7 @@ type SetNoteRankParams struct {
 func (q *Queries) SetNoteRank(ctx context.Context, arg SetNoteRankParams) error {
 	_, err := q.db.ExecContext(ctx, setNoteRank,
 		arg.Rank,
+		arg.Clock,
 		arg.Version,
 		arg.UpdatedAt,
 		arg.Tenant,

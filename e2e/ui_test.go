@@ -26,7 +26,7 @@ func addNotes(t *testing.T, p *e2e.Page, titles ...string) []id.ID {
 }
 
 func order(p *e2e.Page) string {
-	return p.JS(`() => [...document.querySelectorAll("#notes > li")].map(li => li.dataset.label).join(",")`).String()
+	return p.JS(`() => [...document.querySelectorAll("#notes > li:not([hidden])")].map(li => li.dataset.title).join(",")`).String()
 }
 
 // Errors come back as toasts; field errors land on their inputs instead.
@@ -111,7 +111,7 @@ func TestCommandPalette(t *testing.T) {
 	open()
 	pick("quart") // server search
 	p.Wait("jumped to the note", func() bool {
-		return p.JS(`() => location.hash.startsWith("#note-") && document.querySelector(":target")?.dataset.label === "Quarterly plan"`).Bool()
+		return p.JS(`() => location.hash.startsWith("#note-") && document.querySelector(":target")?.dataset.title === "Quarterly plan"`).Bool()
 	})
 
 	open()
@@ -135,7 +135,7 @@ func TestSortableList(t *testing.T) {
 	tab.Goto("/example").Live()
 
 	handle := func(label string) *proto.DOMRect {
-		return alice.MustElement(`#notes > li[data-label="` + label + `"] [data-handle]`).MustShape().Box()
+		return alice.MustElement(`#notes > li[data-title="` + label + `"] [data-handle]`).MustShape().Box()
 	}
 	from, to := handle("three"), handle("one")
 	m := alice.Mouse
@@ -149,7 +149,7 @@ func TestSortableList(t *testing.T) {
 	alice.Wait("dragged to the top", func() bool { return order(alice) == "three,one,two" })
 	tab.Wait("other tab reordered", func() bool { return order(tab) == "three,one,two" })
 
-	h := alice.MustElement(`#notes > li[data-label="three"] [data-handle]`)
+	h := alice.MustElement(`#notes > li[data-title="three"] [data-handle]`)
 	h.MustFocus()
 	alice.KeyActions().Type(input.Space).MustDo()
 	if !strings.Contains(alice.MustElement("sortable-list [aria-live]").MustText(), "Picked up three") {
@@ -158,6 +158,7 @@ func TestSortableList(t *testing.T) {
 	alice.KeyActions().Type(input.ArrowDown, input.ArrowDown, input.Space).MustDo()
 	alice.Wait("moved by keyboard", func() bool { return order(alice) == "one,two,three" })
 	tab.Wait("other tab reordered again", func() bool { return order(tab) == "one,two,three" })
+	alice.Wait("saved", func() bool { return pendingCount(alice) == 0 }) // (the other tab may show it first)
 
 	alice.Goto("/example")
 	if order(alice) != "one,two,three" {
@@ -185,10 +186,11 @@ func TestSortableListWithUnrankedNotes(t *testing.T) {
 	tab := alice.NewTab()
 	tab.Goto("/example").Live()
 
-	alice.MustElement(`#notes > li[data-label="three"] [data-handle]`).MustFocus()
+	alice.MustElement(`#notes > li[data-title="three"] [data-handle]`).MustFocus()
 	alice.KeyActions().Type(input.Space, input.ArrowUp, input.ArrowUp, input.Space).MustDo()
 	alice.Wait("moved", func() bool { return order(alice) == "three,one,two" })
 	tab.Wait("other tab reordered", func() bool { return order(tab) == "three,one,two" })
+	alice.Wait("saved", func() bool { return pendingCount(alice) == 0 }) // (the other tab may show it first)
 	alice.Goto("/example")
 	if order(alice) != "three,one,two" {
 		t.Fatalf("after reload = %s", order(alice))
@@ -207,7 +209,7 @@ func TestHistoryModal(t *testing.T) {
 	ids := addNotes(t, p, "Draft")
 	p.HTTP.MustDo(t, "notes.rename.v1", map[string]any{"note_id": ids[0], "title": "Final"})
 	p.Goto("/example").Live()
-	p.MustElement(`a[aria-label="History of Final"]`).MustClick()
+	p.MustElement(`li[data-title="Final"] a[aria-label="History"]`).MustClick()
 	p.Wait("history dialog", func() bool {
 		return p.Count("#dialogs dialog[open]") == 1 && p.Has("renamed it to “Final”") && p.Has("alice@example.com")
 	})
@@ -233,7 +235,7 @@ func TestWorksWithoutJavaScript(t *testing.T) {
 	p.Click("#new-note").Type("no script").Click("form[action$='notes.create.v1'] button")
 	p.Wait("note added", func() bool { return p.Count("#notes > li") == 1 })
 	p.Click(`#notes button[aria-label="Done"]`)
-	p.Wait("marked done", func() bool { return p.Count("#notes > li[data-done]") == 1 })
+	p.Wait("marked done", func() bool { return p.Count("#notes > li[data-done=true]") == 1 })
 	p.Click("form[action$='notes.clear_done.v1'] button") // no confirm without JS
 	p.Wait("cleared, with a flash", func() bool { return p.Count("#notes > li") == 0 && p.Has("Cleared done notes") })
 }

@@ -16,8 +16,9 @@ type Meta struct {
 	Tenant    string    `json:"tenant"`    // isolation boundary
 	Aggregate id.ID     `json:"aggregate"` // the entity this event belongs to
 	Actor     string    `json:"actor,omitempty"`
-	Action    id.ID     `json:"action"` // causation: the action that produced it
-	Time      time.Time `json:"time"`
+	Action    id.ID     `json:"action"`          // causation: the action that produced it
+	Time      time.Time `json:"time"`            // when it was committed
+	Clock     string    `json:"clock,omitempty"` // when it was decided, as an hlc.Timestamp (last-writer-wins)
 }
 
 // Envelope is an event as stored and sent on the wire: metadata plus raw JSON data.

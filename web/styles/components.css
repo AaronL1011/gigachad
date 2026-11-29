@@ -352,15 +352,20 @@ kbd {
 sortable-list:has([data-dragging]) { user-select: none; cursor: grabbing; }
 sortable-list:not(:defined) [data-handle] { display: none; } /* no script, no dragging */
 
+/* Synced collections: a change waiting for the server (offline, or slow) dims a little. */
+[data-collection] > [data-pending] { opacity: 0.72; transition: opacity 0.2s 0.4s; }
+
 /* Example module */
 .notes { margin: 0; padding: 0; list-style: none; }
 .note {
   padding: var(--space-2xs) var(--space-xs);
   flex-wrap: nowrap;
-  &[data-done] .input.bare { color: var(--text-2); text-decoration: line-through; }
+  &[data-done="true"] .input.bare { color: var(--text-2); text-decoration: line-through; }
   & .check { inline-size: 2.5rem; padding: 0; }
 }
-sortable-list:has(.notes > li) + .notes-empty { display: none; }
+.done-toggle::before { content: "○"; }
+.done-toggle[aria-pressed="true"]::before { content: "✓"; }
+sortable-list:has(.notes > li:not([hidden])) + .notes-empty { display: none; }
 .note:target { outline: 2px solid var(--accent); outline-offset: 2px; }
 .history { margin: 0; padding: 0; list-style: none; & time { color: var(--text-3); font-size: var(--step--1); } }
 

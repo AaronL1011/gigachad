@@ -26,14 +26,19 @@ templ Page(notes []store.ListNotesRow, cursor uint64) {
 				<button class="btn primary">Add</button>
 			}
 			// Drag a handle (or focus it and use Space and the arrow keys) to reorder.
-			<sortable-list action="notes.move.v1" item-field="note_id" after-field="after">
-				<ul id="notes" class="notes stack" data-gap="2xs" role="list">
+			// The list is a synced collection (ui.Prototype): its actions show at once
+			// and queue while offline (catalog.Offline in catalog.go).
+			<sortable-list action="notes.move.v1" item-field="note_id" after-field="after" label-field="title">
+				<ul id="notes" class="notes stack" data-gap="2xs" role="list" data-collection="notes" data-order="rank">
 					for _, n := range notes {
 						@Row(n)
 					}
 				</ul>
 			</sortable-list>
 			<p class="notes-empty muted">No notes yet.</p>
+			@ui.Prototype("notes") {
+				@Row(store.ListNotesRow{ID: ui.ProtoID})
+			}
 			@ui.ActionForm("notes.clear_done.v1", templ.Attributes{"data-write": true, "hx-confirm": "Delete every done note?"}) {
 				<button class="btn ghost" data-command="Clear done notes">Clear done</button>
 			}
@@ -41,29 +46,25 @@ templ Page(notes []store.ListNotesRow, cursor uint64) {
 	}
 }
 
+// Row is one note. Its data-<field> attributes are the note's server state, and
+// data-bind shows fields in the markup, so the page can apply a change before the
+// server has it (see ui.Prototype).
 templ Row(n store.ListNotesRow) {
-	<li id={ rowID(n.ID.String()) } class="note card cluster" data-id={ n.ID.String() } data-label={ n.Title } data-done?={ n.Done }>
-		<button type="button" class="btn ghost check" data-handle data-write aria-label={ "Move " + n.Title }>⠿</button>
+	<li id={ rowID(n.ID.String()) } class="note card cluster" data-id={ n.ID.String() } data-title={ n.Title } data-done={ boolStr(n.Done) } data-rank={ n.Rank }>
+		<button type="button" class="btn ghost check" data-handle data-write aria-label="Move" aria-describedby={ "title-" + n.ID.String() }>⠿</button>
 		@ui.ActionForm("notes.set_done.v1", templ.Attributes{"data-write": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
-			<input type="hidden" name="done" value={ boolStr(!n.Done) }/>
-			<button class="btn ghost check" aria-pressed={ boolStr(n.Done) } aria-label="Done">
-				if n.Done {
-					✓
-				} else {
-					○
-				}
-			</button>
+			<button class="btn ghost check done-toggle" name="done" value={ boolStr(!n.Done) } aria-pressed={ boolStr(n.Done) } aria-label="Done" data-bind="value:!done aria-pressed:done"></button>
 		}
 		@ui.ActionForm("notes.rename.v1", templ.Attributes{"class": "grow", "hx-trigger": "change", "hx-sync": "this:replace", "data-readonly": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
 			<label class="visually-hidden" for={ "title-" + n.ID.String() }>Title</label>
-			<input id={ "title-" + n.ID.String() } class="input bare" name="title" value={ n.Title } required maxlength="200"/>
+			<input id={ "title-" + n.ID.String() } class="input bare" name="title" value={ n.Title } required maxlength="200" data-bind="value:title"/>
 		}
-		<a class="btn ghost" { ui.OpenModal(historyURL(n.ID.String()))... } aria-label={ "History of " + n.Title }>⏱</a>
+		<a class="btn ghost" { ui.OpenModal(historyURL(n.ID.String()))... } aria-label="History" aria-describedby={ "title-" + n.ID.String() }>⏱</a>
 		@ui.ActionForm("notes.delete.v1", templ.Attributes{"data-write": true}) {
 			<input type="hidden" name="note_id" value={ n.ID.String() }/>
-			<button class="btn ghost" aria-label="Delete">✕</button>
+			<button class="btn ghost" aria-label="Delete" aria-describedby={ "title-" + n.ID.String() }>✕</button>
 		}
 	</li>
 }

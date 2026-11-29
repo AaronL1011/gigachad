@@ -149,3 +149,22 @@ func tenantOf(t *testing.T, h *kerneltest.Harness, c *kerneltest.Client) string 
 	}
 	return m[1]
 }
+
+// The offline page is cached by the service worker for every visitor, so it
+// carries no one's identity.
+func TestOfflinePageIsAnonymous(t *testing.T) {
+	h := kerneltest.Start(t, app.Modules()...)
+	alice := h.NewClient()
+	authtest.SignIn(t, alice, "alice@example.com")
+	createWorkspace(t, alice, "Acme")
+	code, body := alice.Page(t, "/offline")
+	if code != http.StatusOK || !strings.Contains(body, "You’re offline") {
+		t.Fatalf("offline page: %d", code)
+	}
+	if strings.Contains(body, "data-scope") || strings.Contains(body, "data-role") || strings.Contains(body, "alice@") {
+		t.Fatal("the offline page names the user")
+	}
+	if _, home := alice.Page(t, "/example"); !strings.Contains(home, "data-scope=") {
+		t.Fatal("pages carry data-scope")
+	}
+}

@@ -43,8 +43,8 @@ one, an agentic multi-user task manager, is a **separate project** that also pro
 | Transport          | SSE for server→client (one stream per tab); `POST /a/{action}` for client→server |
 | Event backbone     | Embedded NATS + JetStream (in-process; clusters later)                 |
 | Storage            | SQLite (WAL, pure-Go driver `modernc.org/sqlite`) + sqlc for typed queries |
-| Client storage     | IndexedDB (tiny wrapper): snapshot + outbox + cursor                   |
-| Offline            | Hand-written Service Worker (~150 LoC)                                 |
+| Client storage     | IndexedDB (tiny wrapper): the outbox. The page's markup is the snapshot |
+| Offline            | Hand-written Service Worker (~150 LoC): precache, saved pages, Background Sync |
 | CSS                | Vanilla: `@layer`, nesting, `@container`, `:has()`, OKLCH tokens. No build. |
 | IDs / clocks       | UUIDv7 for IDs; Hybrid Logical Clocks for conflict ordering            |
 | Auth               | Passkeys (go-webauthn) + magic-link fallback; `__Host-` session cookies |
@@ -52,7 +52,7 @@ one, an agentic multi-user task manager, is a **separate project** that also pro
 | LLM                | Provider-neutral interface; raw `net/http` OpenAI-compatible adapter (default: OpenRouter; also covers Ollama/vLLM) + `fake` |
 | Observability      | OpenTelemetry (traces + metrics), slog bridge, trace context carried in envelopes |
 | Tooling            | Plain `Makefile`; Go `tool` directives pin all Go tools (`go tool templ`, `go tool sqlc`, …) |
-| E2E                | go-rod (Go-native browser automation, CDP network emulation for offline tests) |
+| E2E                | go-rod (Go-native browser automation; offline tests cut a profile's own proxy link) |
 
 **Node is never needed to build or run the app.** It is used only by `make check`, for TypeScript 7 (`tsc`,
 the native compiler) type-checking and Biome for TS lint/format.
@@ -65,7 +65,7 @@ the native compiler) type-checking and Biome for TS lint/format.
             ┌───────────── browser tab ─────────────┐
             │ htmx 4 ── forms/links ──┐              │
             │ <web-components> ──┐    │              │
-            │  IndexedDB store   │    │              │
+            │  overlay (pending) │    │              │
             │  outbox ◄── SW ────┤    │              │
             └────────▲───────────┼────┼──────────────┘
       SSE (one per tab)          │    │ POST /a/{name}  (form or JSON, Idempotency-Key)
@@ -187,14 +187,15 @@ func createNote(ctx context.Context, c *catalog.Cmd, a CreateNote) error {
 
 | Layer   | Behaviour |
 |---------|-----------|
-| SW      | Precache hashed static assets and the app shell. HTML navigations are network-first with a cached fallback. Background Sync where supported; otherwise replay on `online`, `visibilitychange` and SW start. |
-| Store   | IndexedDB: `snapshot` (synced collections), `outbox` (pending actions), `meta` (last seq, HLC). |
-| Writes  | A component applies the action optimistically to the store, queues it in the outbox, then sends it. On ack, the entry is dropped. On a 4xx, the change is rolled back and a toast is shown. |
-| Conflicts | **Per-field last-writer-wins by HLC.** Each synced field carries its HLC server-side. Deletes are tombstones. Order uses **fractional indexing** (rank strings), so concurrent reorders never collide. |
-| Reconcile | Authoritative events from the stream overwrite local state when their HLC is greater than or equal to the local one. Pending outbox entries are re-applied on top (rebase). |
-| Scope   | Generic and opt-in. A module declares a *synced collection* (which projection, which fields, which actions may run offline), and the engine handles the rest. Everything else is read-only from cache when offline. |
+| SW      | Precache the hashed assets and `/offline` (the list is prefixed onto `/sw.js` by the server, so a deploy is a new worker). Navigations are network first, with navigation preload, saving each good HTML response; offline, or after 4 s, the saved copy, else `/offline`. Background Sync where supported; otherwise replay on `online`, `visibilitychange` and the next page. |
+| Snapshot | The page itself: server-rendered markup, saved by the SW and refreshed as the stream changes it. There's no client-side copy of the data to keep in sync. |
+| Outbox  | IndexedDB, written by the page and the SW (the page may navigate away before its own write commits). Sent oldest first under a Web Lock, one sender across tabs and the worker, each with its idempotency key, `Action-Age` and `Action-Scope`. 401/412/429/5xx and network errors wait; other 4xx are refused: undone, with a toast or field errors. |
+| Writes  | `catalog.Offline` actions apply to the markup at once (htmx forms are intercepted; `post()` queues), as an overlay over the server's state, dimmed until confirmed. |
+| Conflicts | **Per-field last-writer-wins by HLC.** The server turns `Action-Age` into an HLC time (when the change was made, by the client's own clock, so skew between devices doesn't matter); handlers skip changes older than the field's clock. Deletes win. Order uses **fractional indexing**, so concurrent reorders never collide. |
+| Reconcile | Before a stream swap touches a collection, the overlay comes off; after it, pending changes are re-applied on top (rebase). A confirmed change drops out once the stream has passed its sequence. Back online, the outbox waits for the stream to reconnect, so its catch-up lands first. |
+| Scope   | Generic and opt-in. A module marks actions `catalog.Offline(Insert/Update/Delete/Move(collection, id…))` and marks up the collection (`data-collection`, `data-id`, `data-<field>`, `data-bind`, `ui.Prototype`). Everything else is read-only from saved pages when offline. |
 
-HLC and rank logic exist in both Go and TS, and **shared golden test vectors** keep the two in lockstep.
+HLC and rank logic live on the server only: clients send an age and a neighbour, never a clock or a rank.
 
 ### 3.5 The agent runtime (generic)
 
@@ -287,8 +288,8 @@ bootstrap-template/
 ├── web/
 │   ├── styles/                  # tokens.css base.css layout.css components.css (layers, no build)
 │   ├── components/              # generic UI primitives: <toast-stack> <command-palette> <sortable-list> … (TS)
-│   ├── lib/                     # element.ts events.ts store.ts outbox.ts hlc.ts rank.ts
-│   ├── sw/sw.ts
+│   ├── lib/                     # element.ts stream.ts actions.ts forms.ts offline.ts outbox.ts …
+│   ├── sw/sw.ts                 # the service worker (shares outbox.ts)
 │   ├── gen/                     # generated TS (committed)
 │   └── vendor/htmx.min.js       # vendored + hash-pinned
 ├── e2e/                         # go-rod: multi-tab sync, offline, cross-node, passkeys (virtual authenticator)
@@ -308,7 +309,7 @@ Assets come from `embed.FS` with content-hashed URLs computed at startup, served
 | `make gen`      | templ + catalog codegen (`bin/app gen` → TS types, JSON Schema) |
 | `make new`      | scaffold a module: `make new name=billing [item=invoice]`, then gen + its tests |
 | `make check`    | gofmt/templ fmt check, golangci-lint, `tsc --noEmit` (TS 7), Biome, govulncheck, **budgets** |
-| `make test`     | `go test -race ./...` (+ HLC/rank golden vectors in TS) |
+| `make test`     | `go test -race ./...` |
 | `make e2e`      | go-rod suite, including offline, multi-tab and cross-node scenarios |
 | `make cluster`  | 3 nodes with clustered NATS behind a tiny Go reverse proxy, locally |
 | `make bench`    | loadgen against single node or cluster; reports p50/p99, SSE fan-out capacity |
@@ -342,7 +343,7 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | M1 ✅ | **Core:** ids, catalog + codegen, embedded JetStream, SQLite + per-module migrations, projector (checkpointed, `WaitFor`), action ingress (form/JSON, idempotency, atomic multi-event commit, OCC retry, typed errors, no-JS fallback), stream hub (channels, ring replay, reset), TS event runtime, `example` module | Two tabs: an edit in one morphs into the other; drop the network and it resumes from `Last-Event-ID`; works with JS disabled |
 | M2 ✅ | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
 | M3 ✅ | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
-| M4 | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
+| M4 ✅ | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
 | M5 | **Agent runtime:** llm interface, OpenAI-compatible adapter, catalog→tools, autonomy policies, proposals, durable runs, token streaming, agent-composable views, scheduled agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
 | M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces | A trace waterfall from click to SSE |
 | M7 | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
@@ -375,8 +376,12 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D16 | Invites carry no secret. They are accepted by signing in with the invited address, which the magic link has verified. Magic-link and passkey-ceremony tokens live hashed in KV, single use (revision-checked delete). |
 | D17 | The current tenant is a cookie, checked against membership on every request. Switching resets the session's streams, so one browser session shows one tenant at a time. |
 | D18 | Action responses carry only toasts (errors, `catalog.Success`); state changes arrive on the stream. Action forms target the toast stack, so a response still lands when the stream has removed its form first. |
-| D19 | Order is a fractional rank string (`internal/platform/rank`, base-62, golden vectors shared with the future TS port). Moves name a neighbour (`after`), and the server picks the rank between it and the next row. |
+| D19 | Order is a fractional rank string (`internal/platform/rank`, base-62, golden vectors in `testdata/` for any client port). Moves name a neighbour (`after`), and the server picks the rank between it and the next row. |
 | D20 | Module scaffolding is plain `text/template` files in Go (`[[ ]]` delimiters, so templ and Go braces are untouched), and app wiring is a marker line in `internal/app/app.go`. |
+| D21 | Offline state is an overlay on server-rendered markup, not a client-side store. The page is the snapshot (saved by the service worker), pending changes are re-applied over each stream swap, and declarative markup (`data-<field>`, `data-bind`, `ui.Prototype`) says how a change shows. |
+| D22 | Clocks are assigned by the server. A queued change carries its age (`Action-Age`, measured on the client's own clock), which the server turns into an HLC time stored with the event (`Ev-Clock`). Clients never compute a clock or a rank, so there's no TS port of either. |
+| D23 | Queued changes carry the session they were made in (`Action-Scope` = actor/tenant) and wait (412) rather than land in another account or workspace. Saved pages are dropped on sign-out or a workspace switch. |
+| D24 | An action, once received, runs to completion even if the client goes away (`context.WithoutCancel`, `CommitTimeout`): a click followed at once by a navigation must not lose the change. |
 
 ## 10. Implementation notes
 
@@ -483,3 +488,22 @@ Anything it needs that turns out to be generic is pushed back upstream.
   input only, so they work with JavaScript disabled. Skipped without Chrome, except in CI.
 - **`make new`** writes the module, wires it, runs `make gen` and its tests in about 6 s. A test in
   `internal/tools/scaffold` does the same in a copy of the repo, so the templates can't rot.
+
+### From M4
+
+- **Overlay mechanics** (`web/lib/offline.ts`): applying a change records each field's server value, so undo is
+  exact. Inserts clone `<template data-prototype>`, swapping `ui.ProtoID` for the new ID (the action ID, which
+  `CreateNote` defaults its note ID to). Deletes hide (`hidden`), moves record that the collection was
+  reordered, and undo re-sorts by `data-order` then ID. A focused input is never overwritten.
+- **Acks:** an accepted change stays shown (dimmed less) until the stream passes its `seq`; a no-op (`seq` 0,
+  e.g. a change that lost LWW) drops at once; a 5 s fallback covers sequences this page's channels never see.
+- **Navigation preload** keeps SW-handled navigations real document requests (`Sec-Fetch-Dest: document`).
+  Without it the worker's refetch consumed the flash cookie without showing it. Flash pages are `no-store`,
+  as is the magic-link confirm page, so neither is saved.
+- **Stream recovery:** the SSE extension retries a dropped stream but not a first connect that failed (a page
+  opened offline). `stream.ts` retries those with backoff, and on `online` cuts any pending backoff short.
+- **Toasts** with the same kind and text replace each other, so a batch of refused changes shows one message.
+- **e2e offline:** each browser profile reaches the app through its own small proxy (`Page.Offline/Online`),
+  because Chrome's offline emulation doesn't cover requests a service worker passes through. `App.Join` adds
+  a member over HTTP. Four tests cover: offline changes surviving a reload and syncing; per-field LWW in both
+  directions; a refused change being undone; and queued changes outliving their tab.

@@ -14,12 +14,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,4 +213,61 @@ func acceptsEncoding(header, enc string) bool {
 		return q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000"
 	}
 	return false
+}
+
+// ServiceWorkerPath is where the service worker is served: at the root, so its
+// scope is the whole site.
+const ServiceWorkerPath = "/sw.js"
+
+// swName is the built service worker (web/sw/sw.ts).
+const swName = "sw.js"
+
+// notPrecached are built files the service worker doesn't keep offline.
+var notPrecached = map[string]bool{swName: true, "dev.js": true, "speculation.json": true, rootDir + "/robots.txt": true}
+
+// ServiceWorker serves the built service worker at ServiceWorkerPath, prefixed with
+// what it should precache:
+//
+//	self.VERSION = "<hash of everything below>";
+//	self.PRECACHE = ["/static/app.3f2a9c1b.css", …, ...extra];
+//
+// A deploy changes the asset hashes, so the worker's bytes change and browsers
+// install it, replacing the old caches. extra are pages to precache (/offline).
+func (a *Assets) ServiceWorker(extra ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.RLock()
+		sw, ok := a.byKey[swName]
+		var urls []string
+		h := sha256.New()
+		for name, e := range a.byKey {
+			if !notPrecached[name] {
+				urls = append(urls, e.url)
+			}
+		}
+		a.mu.RUnlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		urls = append(urls, extra...)
+		slices.Sort(urls)
+		body, err := fs.ReadFile(a.fsys, sw.name)
+		if err != nil {
+			http.Error(w, "service worker unavailable", http.StatusInternalServerError)
+			return
+		}
+		list, _ := json.Marshal(urls)
+		h.Write(list)
+		h.Write(body)
+		version := hex.EncodeToString(h.Sum(nil))[:10]
+
+		var b bytes.Buffer
+		fmt.Fprintf(&b, "self.VERSION=%q;self.PRECACHE=%s;\n", version, list)
+		b.Write(body)
+		hd := w.Header()
+		hd.Set("Content-Type", "text/javascript; charset=utf-8")
+		hd.Set("Cache-Control", "no-cache")
+		hd.Set("ETag", `"`+version+`"`)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b.Bytes()))
+	})
 }

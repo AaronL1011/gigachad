@@ -2,6 +2,7 @@
 // no Node involved.
 //
 //	web/lib/app.ts      → dist/app.js     (ES module, all web components)
+//	web/sw/sw.ts        → dist/sw.js      (classic script, served at /sw.js)
 //	web/styles/app.css  → dist/app.css    (bundled @import layers, minified)
 //	web/vendor/htmx/*   → dist/vendor.js  (checksum-verified, concatenated)
 //	web/dev/reload.ts   → dist/dev.js     (dev only)
@@ -45,8 +46,10 @@ func Build(o Options) error {
 	if err := clean(o.dist()); err != nil {
 		return err
 	}
-	if r := api.Build(esbuildOptions(o)); len(r.Errors) > 0 {
-		return messagesErr(r.Errors)
+	for _, opts := range []api.BuildOptions{esbuildOptions(o), swOptions(o)} {
+		if r := api.Build(opts); len(r.Errors) > 0 {
+			return messagesErr(r.Errors)
+		}
 	}
 	if err := Vendor(o); err != nil {
 		return err
@@ -63,24 +66,25 @@ func Build(o Options) error {
 // Watch rebuilds incrementally until ctx is cancelled (call Build first). esbuild
 // watches the TS/CSS graph. Static and vendor files are polled.
 func Watch(ctx context.Context, o Options, logf func(string, ...any)) error {
-	opts := esbuildOptions(o)
-	opts.Plugins = append(opts.Plugins, api.Plugin{Name: "report", Setup: func(b api.PluginBuild) {
-		b.OnEnd(func(r *api.BuildResult) (api.OnEndResult, error) {
-			if len(r.Errors) > 0 {
-				logf("web: %v", messagesErr(r.Errors))
-			} else {
-				logf("web: rebuilt")
-			}
-			return api.OnEndResult{}, nil
-		})
-	}})
-	bctx, cerr := api.Context(opts)
-	if cerr != nil {
-		return messagesErr(cerr.Errors)
-	}
-	defer bctx.Dispose()
-	if err := bctx.Watch(api.WatchOptions{}); err != nil {
-		return err
+	for _, opts := range []api.BuildOptions{esbuildOptions(o), swOptions(o)} {
+		opts.Plugins = append(opts.Plugins, api.Plugin{Name: "report", Setup: func(b api.PluginBuild) {
+			b.OnEnd(func(r *api.BuildResult) (api.OnEndResult, error) {
+				if len(r.Errors) > 0 {
+					logf("web: %v", messagesErr(r.Errors))
+				} else {
+					logf("web: rebuilt")
+				}
+				return api.OnEndResult{}, nil
+			})
+		}})
+		bctx, cerr := api.Context(opts)
+		if cerr != nil {
+			return messagesErr(cerr.Errors)
+		}
+		defer bctx.Dispose()
+		if err := bctx.Watch(api.WatchOptions{}); err != nil {
+			return err
+		}
 	}
 
 	last := stamp(o.web("static"), o.web("vendor"))
@@ -134,6 +138,15 @@ func esbuildOptions(o Options) api.BuildOptions {
 		opts.MinifyWhitespace, opts.MinifyIdentifiers, opts.MinifySyntax = true, true, true
 		opts.LegalComments = api.LegalCommentsNone
 	}
+	return opts
+}
+
+// swOptions builds the service worker: a classic script (module workers aren't
+// universal yet), sharing the outbox code with the page.
+func swOptions(o Options) api.BuildOptions {
+	opts := esbuildOptions(o)
+	opts.EntryPointsAdvanced = []api.EntryPoint{{InputPath: o.web("sw", "sw.ts"), OutputPath: "sw"}}
+	opts.Format = api.FormatIIFE
 	return opts
 }
 

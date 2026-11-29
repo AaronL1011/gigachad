@@ -118,17 +118,65 @@ func Start(t *testing.T) *App {
 	return &App{Harness: h, browser: b}
 }
 
-// Visitor opens a page for someone who isn't signed in, in a fresh browser profile.
+// Visitor opens a page for someone who isn't signed in, in a fresh browser profile
+// with its own network link to the app (see Offline).
 func (a *App) Visitor(t *testing.T) *Page {
 	t.Helper()
-	ctx, err := a.browser.Incognito()
+	l := newLink(t, a.URL)
+	res, err := proto.TargetCreateBrowserContext{
+		ProxyServer:     l.url,
+		ProxyBypassList: "<-loopback>", // proxy localhost too
+	}.Call(a.browser)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := *a.browser
+	ctx.BrowserContextID = res.BrowserContextID
 	t.Cleanup(func() { _ = ctx.Close() })
-	p := &Page{t: t, app: a, ctx: ctx, HTTP: a.NewClient()}
-	p.Page = p.open(ctx)
+	p := &Page{t: t, app: a, ctx: &ctx, HTTP: a.NewClient(), prof: &profile{link: l}}
+	p.Page = p.open(&ctx)
 	return p
+}
+
+// profile is what a profile's tabs share.
+type profile struct {
+	link *link
+	mu   sync.Mutex
+	tabs []*Page
+}
+
+// offlineNoise is what a page logs when its network goes: failed loads, and htmx
+// reporting the stream's failed reconnects.
+var offlineNoise = []string{"net::ERR_", "Failed to fetch", "htmx:sse:error"}
+
+// Offline cuts this browser profile off from the app, as losing the network does:
+// open connections (streams too) drop, and nothing new gets through, from its
+// pages or its service worker. Its tabs report navigator.onLine = false. Other
+// users are unaffected. From then on the profile's tabs tolerate network errors
+// in the console.
+func (p *Page) Offline() *Page {
+	p.setOnline(false)
+	return p
+}
+
+// Online restores the profile's network.
+func (p *Page) Online() *Page {
+	p.setOnline(true)
+	return p
+}
+
+func (p *Page) setOnline(up bool) {
+	p.prof.link.set(up)
+	p.prof.mu.Lock()
+	defer p.prof.mu.Unlock()
+	for _, tab := range p.prof.tabs {
+		if !up {
+			for _, s := range offlineNoise {
+				tab.Allow(s)
+			}
+		}
+		_ = proto.NetworkEmulateNetworkConditions{Offline: !up, DownloadThroughput: -1, UploadThroughput: -1}.Call(tab)
+	}
 }
 
 // SignIn opens a page for email, signed in (through the magic-link flow over
@@ -153,6 +201,26 @@ func (a *App) Member(t *testing.T, email, workspace string) *Page {
 	p.syncCookies()
 	return p
 }
+
+// Join opens a page for email, signed in and a member of host's current
+// workspace (invited and accepted over HTTP; TestMembersShareLiveEditsOthersSeeNothing
+// covers the UI).
+func (a *App) Join(t *testing.T, host *Page, email string) *Page {
+	t.Helper()
+	host.HTTP.MustDo(t, "tenancy.invite.v1", map[string]any{"email": email, "role": "member"})
+	link := a.MailLink(t, email, "tenancy.invite", inviteRe)
+	p := a.SignIn(t, email)
+	u, _ := url.Parse(link)
+	resp := p.HTTP.Post(t, u.Path, url.Values{})
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("accept invite for %s: %d", email, resp.StatusCode)
+	}
+	p.syncCookies()
+	return p
+}
+
+var inviteRe = regexp.MustCompile(`https?://\S+?/invites/[0-9a-f-]{36}`)
 
 // Mail returns the text of the newest email to addr with tag, waiting for it.
 func (a *App) Mail(t *testing.T, addr, tag string) string {
@@ -180,6 +248,7 @@ type Page struct {
 	t     *testing.T
 	app   *App
 	ctx   *rod.Browser
+	prof  *profile
 	mu    sync.Mutex
 	allow []string
 	probs []string
@@ -188,7 +257,7 @@ type Page struct {
 // NewTab opens another tab in the same browser profile (same session).
 func (p *Page) NewTab() *Page {
 	p.t.Helper()
-	q := &Page{t: p.t, app: p.app, ctx: p.ctx, HTTP: p.HTTP}
+	q := &Page{t: p.t, app: p.app, ctx: p.ctx, HTTP: p.HTTP, prof: p.prof}
 	q.Page = q.open(p.ctx)
 	return q
 }
@@ -201,6 +270,9 @@ func (p *Page) open(ctx *rod.Browser) *rod.Page {
 	}
 	// A hard bound on everything the page does (a Must* call can otherwise wait forever).
 	page = page.Timeout(PageTimeout).WithPanic(func(v any) { t.Fatalf("browser: %v (at %s)", v, testLine()) })
+	p.prof.mu.Lock()
+	p.prof.tabs = append(p.prof.tabs, p)
+	p.prof.mu.Unlock()
 	_ = proto.EmulationSetFocusEmulationEnabled{Enabled: true}.Call(page)
 	// Still by default: no page transitions (they swallow clicks while they run) or
 	// animations to wait out. Motion turns them back on.

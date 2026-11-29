@@ -6,6 +6,7 @@ import { installActionHooks } from "./actions.ts";
 import { installDialogs } from "./dialogs.ts";
 import { installForms } from "./forms.ts";
 import { installHotkeys } from "./hotkeys.ts";
+import { installOffline } from "./offline.ts";
 import { installStream } from "./stream.ts";
 import "../components/command-palette.ts";
 import "../components/connection-status.ts";
@@ -18,6 +19,7 @@ installForms();
 installDialogs();
 installHotkeys();
 installStream();
+installOffline();
 
 // Cross-document view transitions (CSS @view-transition) reject their promises
 // when skipped, e.g. by a redirect or a second navigation; nothing awaits them,

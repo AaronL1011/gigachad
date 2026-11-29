@@ -231,7 +231,17 @@ export interface Envelope<N extends EventName = EventName> {
   actor?: string;
   action: ID;
   time: Timestamp;
+  /** When the change was made (a hybrid logical clock timestamp; sorts as a string). */
+  clock?: string;
   data: Events[N];
+}
+
+/** How a client applies an action before the server has it (catalog.Offline). */
+export interface OfflineOp {
+  collection: string;
+  kind: "insert" | "update" | "delete" | "move";
+  id: string;
+  after?: string;
 }
 
 /** Discriminated union of all envelopes: switch on .name to narrow .data. */
@@ -239,3 +249,12 @@ export type AnyEnvelope = { [N in EventName]: Envelope<N> }[EventName];
 
 export const actionNames: readonly ActionName[] = ["notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.move.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
 export const eventNames: readonly EventName[] = ["auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.moved.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];
+
+/** Actions that may be queued offline, and how each applies to its collection. */
+export const offline: Partial<Record<ActionName, OfflineOp>> = {
+  "notes.create.v1": {"collection":"notes","kind":"insert","id":"note_id"},
+  "notes.delete.v1": {"collection":"notes","kind":"delete","id":"note_id"},
+  "notes.move.v1": {"collection":"notes","kind":"move","id":"note_id","after":"after"},
+  "notes.rename.v1": {"collection":"notes","kind":"update","id":"note_id"},
+  "notes.set_done.v1": {"collection":"notes","kind":"update","id":"note_id"},
+};

@@ -44,6 +44,7 @@ func WithFlash() Middleware {
 				return
 			}
 			http.SetCookie(w, &http.Cookie{Name: flashCookie, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+			w.Header().Set("Cache-Control", "no-store") // shown once: not for the service worker to keep
 			if v, err := url.QueryUnescape(c.Value); err == nil {
 				f := Flash{Kind: "info", Text: v}
 				if kind, text, ok := strings.Cut(v, ":"); ok {

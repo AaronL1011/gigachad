@@ -13,6 +13,7 @@ import { toast } from "./toast-stack.ts";
  *   </sortable-list>
  *
  * Items are the list's children with data-id; drags start on their [data-handle].
+ * Moves are announced by name: the item's data-label, or data-<label-field>.
  * A move sends { [item-field]: id, [after-field]: id of the item now before it, or
  * "" for first }, which the server turns into a rank (internal/platform/rank). The
  * move shows at once; if the action fails, the item goes back and an error toast
@@ -76,6 +77,11 @@ export class SortableList extends BaseElement {
     this.#held = null;
   }
 
+  /** Announced name of an item: its data-<label-field> (default data-label). */
+  #label(item: HTMLElement): string {
+    return label(item, this.getAttribute("label-field") ?? "label");
+  }
+
   get #list(): HTMLElement | null {
     return this.querySelector("ul, ol");
   }
@@ -83,7 +89,9 @@ export class SortableList extends BaseElement {
   #items(): HTMLElement[] {
     const list = this.#list;
     return list
-      ? [...list.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !!c.dataset.id)
+      ? [...list.children].filter(
+          (c): c is HTMLElement => c instanceof HTMLElement && !!c.dataset.id && !c.hidden,
+        )
       : [];
   }
 
@@ -191,7 +199,7 @@ export class SortableList extends BaseElement {
       if (!other) return;
       this.#shift(item, other, e.key === "ArrowUp" ? "before" : "after", true);
       const items = this.#items();
-      this.#say(`${label(item)}, position ${items.indexOf(item) + 1} of ${items.length}.`);
+      this.#say(`${this.#label(item)}, position ${items.indexOf(item) + 1} of ${items.length}.`);
     } else if (held && e.key === "Escape") {
       e.preventDefault();
       this.#drop(false);
@@ -204,7 +212,7 @@ export class SortableList extends BaseElement {
     this.#handleOf(item)?.setAttribute("aria-pressed", "true");
     const items = this.#items();
     this.#say(
-      `Picked up ${label(item)}, position ${items.indexOf(item) + 1} of ${items.length}. ` +
+      `Picked up ${this.#label(item)}, position ${items.indexOf(item) + 1} of ${items.length}. ` +
         "Arrow keys move it, Space drops it, Escape cancels.",
     );
   }
@@ -216,7 +224,7 @@ export class SortableList extends BaseElement {
     delete h.item.dataset.grabbed;
     this.#handleOf(h.item)?.removeAttribute("aria-pressed");
     if (commit) {
-      this.#say(`Dropped ${label(h.item)}.`);
+      this.#say(`Dropped ${this.#label(h.item)}.`);
       this.#commit(h.item, h.origin);
     } else {
       this.#restore(h.origin);
@@ -286,14 +294,14 @@ export class SortableList extends BaseElement {
 
 function sibling(item: HTMLElement, dir: -1 | 1): HTMLElement | null {
   let el = dir < 0 ? item.previousElementSibling : item.nextElementSibling;
-  while (el && !(el instanceof HTMLElement && el.dataset.id)) {
+  while (el && !(el instanceof HTMLElement && el.dataset.id && !el.hidden)) {
     el = dir < 0 ? el.previousElementSibling : el.nextElementSibling;
   }
   return el as HTMLElement | null;
 }
 
-function label(item: HTMLElement): string {
-  return item.dataset.label || item.textContent?.trim().slice(0, 60) || "item";
+function label(item: HTMLElement, field: string): string {
+  return item.getAttribute(`data-${field}`) || item.textContent?.trim().slice(0, 60) || "item";
 }
 
 define("sortable-list", SortableList);

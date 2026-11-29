@@ -47,6 +47,7 @@ export function on<N extends EventName>(
 
 export function installStream(): void {
   let connected = false;
+  let ended = false; // the page is going away
   const derive = (): StreamState => (!navigator.onLine ? "offline" : connected ? "live" : "connecting");
   const on = (name: string, up: boolean | null): void =>
     document.addEventListener(name, () => {
@@ -59,14 +60,49 @@ export function installStream(): void {
   on("htmx:sse:error", false);
   on("htmx:sse:close", false);
   window.addEventListener("offline", () => setState(derive()));
-  window.addEventListener("online", () => setState(derive()));
+  window.addEventListener("online", () => {
+    setState(derive());
+    // Back online: retry now rather than at the end of the backoff (up to a minute).
+    for (const el of streams()) el._htmx?.sse?.delayCanceller?.();
+    connectAgain();
+  });
+
+  // The extension retries a stream that drops, but not one whose first connect
+  // failed (a page opened offline, from the service worker's copy). Retry those
+  // here, backing off.
+  let delay = 1000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const connectAgain = (): void => {
+    clearTimeout(timer);
+    for (const el of streams()) {
+      const url = el.getAttribute("hx-sse:connect");
+      if (url && !el._htmx?.sse && el.isConnected) void htmx.ajax("GET", url, { source: el });
+    }
+  };
+  document.addEventListener("htmx:error", (e) => {
+    const el = e.target;
+    if (
+      ended ||
+      !(el instanceof Element) ||
+      !el.matches("[hx-sse\\:connect]") ||
+      (el as SSEElement)._htmx?.sse
+    )
+      return;
+    connected = false;
+    setState(derive());
+    clearTimeout(timer);
+    timer = setTimeout(connectAgain, delay);
+    delay = Math.min(delay * 2, 30_000);
+  });
+  document.addEventListener("htmx:sse:after:connection", () => {
+    delay = 1000;
+  });
 
   // Leaving the page: end streams cleanly. Otherwise the browser kills the fetch
   // mid-read, the extension retries, and htmx logs a network error on every
   // navigation. A detached element is the extension's signal to stop for good;
   // aborting then ends the current read. This reaches into the extension's
   // per-element state (pinned vendor version, see web/vendor/htmx/VERSION).
-  let ended = false;
   window.addEventListener("pagehide", () => {
     for (const el of document.querySelectorAll("[hx-sse\\:connect]")) {
       const sse = (el as SSEElement)._htmx?.sse;
@@ -83,6 +119,16 @@ export function installStream(): void {
   });
 }
 
+function streams(): NodeListOf<SSEElement> {
+  return document.querySelectorAll<SSEElement>("[hx-sse\\:connect]");
+}
+
 interface SSEElement extends Element {
-  _htmx?: { sse?: { abortController?: AbortController; reader?: { cancel?: () => Promise<void> } } };
+  _htmx?: {
+    sse?: {
+      abortController?: AbortController;
+      reader?: { cancel?: () => Promise<void> };
+      delayCanceller?: (() => void) | null;
+    };
+  };
 }

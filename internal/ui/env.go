@@ -78,8 +78,21 @@ func SignInURL(ctx context.Context, next string) string {
 // IsDev reports whether templates should include development helpers.
 func IsDev(ctx context.Context) bool { return EnvFrom(ctx).Dev }
 
-// viewerRole is the request principal's role, for role-dependent CSS (D11).
-func viewerRole(ctx context.Context) string {
+type unscopedKey struct{}
+
+// Unscoped marks a render as belonging to no one: a page cached for every visitor
+// (OfflinePage). It gets no data-role or data-scope.
+func Unscoped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unscopedKey{}, true)
+}
+
+// bodyAttrs carries the principal to the client: data-role for role-dependent CSS
+// (D11), data-scope so offline state stays with the account and workspace it was
+// made in.
+func bodyAttrs(ctx context.Context) templ.Attributes {
+	if ctx.Value(unscopedKey{}) != nil {
+		return nil
+	}
 	p, _ := identity.From(ctx)
-	return string(p.Role)
+	return templ.Attributes{"data-role": string(p.Role), "data-scope": p.Scope()}
 }

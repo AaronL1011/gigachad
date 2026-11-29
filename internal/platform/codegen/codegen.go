@@ -168,7 +168,17 @@ export interface Envelope<N extends EventName = EventName> {
   actor?: string;
   action: ID;
   time: Timestamp;
+  /** When the change was made (a hybrid logical clock timestamp; sorts as a string). */
+  clock?: string;
   data: Events[N];
+}
+
+/** How a client applies an action before the server has it (catalog.Offline). */
+export interface OfflineOp {
+  collection: string;
+  kind: "insert" | "update" | "delete" | "move";
+  id: string;
+  after?: string;
 }
 
 /** Discriminated union of all envelopes: switch on .name to narrow .data. */
@@ -177,6 +187,19 @@ export type AnyEnvelope = { [N in EventName]: Envelope<N> }[EventName];
 `)
 	writeList(&b, "actionNames", "ActionName", names(actions, func(a *catalog.ActionDef) string { return a.Name }))
 	writeList(&b, "eventNames", "EventName", names(events, func(e *catalog.EventDef) string { return e.Name }))
+
+	b.WriteString("\n/** Actions that may be queued offline, and how each applies to its collection. */\n")
+	b.WriteString("export const offline: Partial<Record<ActionName, OfflineOp>> = {\n")
+	for _, a := range actions {
+		if a.Offline != nil {
+			js, err := json.Marshal(a.Offline)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&b, "  %q: %s,\n", a.Name, js)
+		}
+	}
+	b.WriteString("};\n")
 	return []byte(b.String()), nil
 }
 

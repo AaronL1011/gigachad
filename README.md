@@ -57,6 +57,42 @@ Two kernel ports, each filled by a removable battery:
 Without `auth`, everyone is one anonymous owner. Without `tenancy`, every user shares
 the default tenant. Presence (`k.Presence.Online(ctx, tenant)`) works either way.
 
+## Offline
+
+Pages you've opened keep working offline, and changes to a **synced collection** show at
+once, wait in an outbox while the network is away, and merge with everyone else's when
+it's back. It's opt-in per action, and the example's notes list is the reference:
+
+```go
+catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Offline(catalog.Update("notes", "note_id")))
+```
+
+```templ
+<ul id="notes" data-collection="notes" data-order="rank">       // the items, in server order
+  <li data-id={ id } data-title={ n.Title } data-done={ … } data-rank={ n.Rank }>
+    <input name="title" value={ n.Title } data-bind="value:title"/>  // where each field shows
+</ul>
+@ui.Prototype("notes") { @Row(store.ListNotesRow{ID: ui.ProtoID}) }  // cloned for new items
+```
+
+- **Optimistic:** `catalog.Offline` actions (`Insert`, `Update`, `Delete`, `Move`) apply to
+  the markup straight away, from htmx forms and from `post()` alike, and dim until confirmed.
+  A refused change is undone with a toast, or with field errors back on its form.
+- **Durable:** the outbox lives in IndexedDB, written by the page and the service worker,
+  and is sent in order (a Web Lock across tabs) with each action's idempotency key. It's
+  sent from any page of the same account and workspace, or by Background Sync after the
+  tab has closed. Each change carries `Action-Scope`, so it never lands in another session.
+- **Convergent:** each change carries `Action-Age`. The server turns that into a
+  hybrid-logical-clock time (`internal/platform/hlc`, kept in the log as `Ev-Clock`), and
+  handlers merge per field, last writer wins: `if !c.Newer(row.TitleClock) { return nil }`.
+  Moves are fractional ranks, so concurrent reorders don't collide.
+- **Rebased:** the page's markup is always the server's state. Before a stream swap
+  touches a collection, pending changes come off; after it, they go back on top.
+- **Offline pages:** the service worker (`web/sw/sw.ts`, at `/sw.js`; off in dev) precaches
+  the hashed assets, serves pages network-first (with navigation preload), saving each one,
+  and falls back to the saved copy or `/offline`. Responses marked `no-store` aren't saved,
+  and saved pages are dropped on sign-out or a workspace switch.
+
 ## UI kit
 
 Server-rendered markup plus a few vanilla custom elements, all CSP-strict (no inline
@@ -69,7 +105,7 @@ script or style). Each works without JavaScript in its basic form.
 | `ui.Dialog`, `ui.Modal`, `ui.OpenModal(href)` | a server-rendered dialog over the page, or a page of its own without JS |
 | command palette | ⌘K / Ctrl+K: `k.AddCommand` (places, filtered by role), `[data-command]` controls on the page, `k.AddSearch` providers |
 | `data-hotkey="n"` | single-key shortcuts (ignored while typing or in a dialog) |
-| `<sortable-list action=…>` | drag or keyboard reordering, saved as a fractional rank (`internal/platform/rank`), optimistic with rollback |
+| `<sortable-list action=…>` | drag or keyboard reordering, saved as a fractional rank (`internal/platform/rank`), optimistic with rollback (queued offline if the action is) |
 
 Viewers get `data-write` controls hidden and `data-readonly` ones inert.
 
@@ -115,14 +151,16 @@ CSS (`data-write` controls are hidden from viewers).
 
 ## Budgets (enforced)
 
-| Budget | Limit | M3 actual |
+| Budget | Limit | M4 actual |
 |--------|-------|-----------|
-| JS, first route (gzip) | 30 KB | 22.4 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys) |
-| CSS, first route (gzip) | 10 KB | 4.2 KB |
+| JS, first route (gzip) | 30 KB | 25.9 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys + offline) |
+| CSS, first route (gzip) | 10 KB | 4.3 KB |
 | HTML, first route (gzip) | 14 KB | 1.6 KB |
 | Binary | 30 MB | 23.8 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
-| Cold start → ready | 50 ms | ~26 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
-| HTML p99 (local) | 10 ms | 0.3 ms |
+| Cold start → ready | 50 ms | ~28 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
+| HTML p99 (local) | 10 ms | 0.3–0.5 ms |
+
+The service worker (`sw.js`, 1.6 KB gzip) loads after the page and isn't counted.
 
 ## Layout
 
@@ -132,17 +170,19 @@ cmd/dev            development loop
 cmd/webbuild       esbuild (Go API) → web/dist
 cmd/budget         budget enforcement
 cmd/new            module scaffolder (make new; templates in internal/tools/scaffold)
-e2e/               browser tests: e2e.Start, Member/SignIn/Visitor pages, console-error checks
+e2e/               browser tests: e2e.Start, Member/SignIn/Join/Visitor pages, Offline/Online
+                   (a per-profile network cut), console-error checks
 internal/platform  kernel, config, httpx, assets, devreload
                    catalog, action, eventlog, bus, db, projection, reactor, stream, codegen,
-                   id, identity, limit, mail, presence, rank
+                   id, identity, limit, mail, presence, rank, hlc
                    kerneltest (end-to-end harness for module tests)
 internal/modules   batteries: auth, email, ratelimit, tenancy (one folder each, removable)
 internal/ui        page shell and shared templ components
 internal/app       app.go (the module list) and feature modules (one folder each)
 web/               styles (layered vanilla CSS), components (TS custom elements: toasts, palette,
                    sortable list, …), lib (client runtime: actions, forms, dialogs, hotkeys,
-                   stream), gen (generated types), vendored htmx
+                   stream, offline + outbox), sw (service worker), gen (generated types),
+                   vendored htmx
 ```
 
 ## Configuration

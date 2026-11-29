@@ -28,11 +28,34 @@ templ Page(title string) {
 			if IsDev(ctx) && HasAsset(ctx, "dev.js") {
 				<script type="module" src={ Asset(ctx, "dev.js") }></script>
 			}
+			if !IsDev(ctx) {
+				// Offline support (web/sw): off in development, where it would serve stale pages.
+				<meta name="service-worker" content="/sw.js"/>
+			}
 		</head>
-		<body data-role={ viewerRole(ctx) }>
+		<body { bodyAttrs(ctx)... }>
 			{ children... }
 			@Toasts()
 			<div id="dialogs"></div>
 		</body>
 	</html>
+}
+
+// OfflinePage is what the service worker shows for a page this device hasn't
+// saved. It belongs to no one (no data-scope), since it's cached for every visitor.
+templ OfflinePage() {
+	@Page("Offline") {
+		<main class="center stack prose" data-gap="m" id="main" data-offline-page>
+			<p class="eyebrow">Offline</p>
+			<h1>You’re offline.</h1>
+			<p class="lede">
+				This page isn’t saved on this device yet. Pages you’ve opened before still work offline, and changes
+				you make there are kept and sent when you’re back.
+			</p>
+			<p class="cluster">
+				<a class="btn primary" href="">Try again</a>
+				<a class="btn" href="/">Home</a>
+			</p>
+		</main>
+	}
 }
