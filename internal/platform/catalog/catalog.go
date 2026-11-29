@@ -137,7 +137,8 @@ func RateLimit(n int, per time.Duration) Option {
 	return func(o *options) { r := limit.Per(n, per); o.limit = &r }
 }
 
-// Success sets the message shown when the action succeeds, e.g. "Invite sent".
+// Success sets the message shown when the action succeeds, e.g. "Invite sent",
+// or a message key to show it translated (msg.Cleared().Key, see i18n).
 // Most actions need none: their effect is visible as it streams in.
 func Success(msg string) Option { return func(o *options) { o.success = msg } }
 

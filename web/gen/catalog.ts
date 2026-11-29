@@ -24,6 +24,10 @@ export interface DeleteThread {
   thread_id: ID;
 }
 
+export interface RemoveRoutine {
+  routine_id: ID;
+}
+
 export interface Retry {
   thread_id: ID;
 }
@@ -32,8 +36,45 @@ export interface RevokeKey {
   key_id: ID;
 }
 
+export interface RunRoutine {
+  routine_id: ID;
+  /** Client-chosen UUIDv7 for the run's conversation */
+  thread_id: ID;
+}
+
+export interface SetRoutine {
+  /** Client-chosen UUIDv7; a new ID creates a routine */
+  routine_id: ID;
+  /** What it's called (1–60 characters) */
+  name: string;
+  /** What the assistant should do each time (1–4000 characters) */
+  instructions: string;
+  /** When, as cron: minute hour day month weekday (e.g. 0 9 * * 1-5), or @hourly, @daily, @weekly */
+  schedule: string;
+  /** The IANA time zone the schedule is read in (default UTC) */
+  zone?: string;
+}
+
 export interface Stop {
   thread_id: ID;
+}
+
+export interface File {
+  /** The file's SHA-256, as hex */
+  hash: string;
+  /** Its file name */
+  name: string;
+  /** Its media type, as detected */
+  type?: string;
+  /** Its size in bytes */
+  size?: number;
+}
+
+export interface AttachFile {
+  /** Which note: its ID, from finding it */
+  note_id: ID;
+  /** An image, PDF or text file, up to 10 MB */
+  file: File;
 }
 
 export type ClearDone = Record<string, never>;
@@ -150,6 +191,15 @@ export interface Replied {
   stop?: string;
 }
 
+export type RoutineRemoved = Record<string, never>;
+
+export interface RoutineSet {
+  name: string;
+  instructions: string;
+  schedule: string;
+  zone?: string;
+}
+
 export interface RunEnded {
   status: string;
   error?: string;
@@ -163,6 +213,7 @@ export interface ThreadStarted {
   title: string;
   kind: string;
   endpoint?: string;
+  routine?: ID;
 }
 
 export interface ToolRan {
@@ -204,6 +255,11 @@ export interface UserRegistered {
 export interface UserRenamed {
   user_id: ID;
   name: string;
+}
+
+export interface NoteAttached {
+  note_id: ID;
+  file: File;
 }
 
 export interface NoteCreated {
@@ -280,12 +336,20 @@ export interface Actions {
   "agent.decide.v1": Decide;
   /** Delete a conversation */
   "agent.delete_thread.v1": DeleteThread;
+  /** Delete a routine */
+  "agent.remove_routine.v1": RemoveRoutine;
   /** Try a failed run again */
   "agent.retry.v1": Retry;
   /** Disconnect an agent */
   "agent.revoke_key.v1": RevokeKey;
+  /** Run a routine now */
+  "agent.run_routine.v1": RunRoutine;
+  /** Create or change a routine */
+  "agent.set_routine.v1": SetRoutine;
   /** Stop the assistant */
   "agent.stop.v1": Stop;
+  /** Attach a file to a note */
+  "notes.attach.v1": AttachFile;
   /** Delete all done notes */
   "notes.clear_done.v1": ClearDone;
   /** Create a note */
@@ -320,6 +384,8 @@ export interface Events {
   "agent.key_revoked.v1": KeyRevoked;
   "agent.proposed.v1": Proposed;
   "agent.replied.v1": Replied;
+  "agent.routine_removed.v1": RoutineRemoved;
+  "agent.routine_set.v1": RoutineSet;
   "agent.run_ended.v1": RunEnded;
   "agent.run_retried.v1": RunRetried;
   "agent.thread_deleted.v1": ThreadDeleted;
@@ -331,6 +397,7 @@ export interface Events {
   "auth.passkey_used.v1": PasskeyUsed;
   "auth.user_registered.v1": UserRegistered;
   "auth.user_renamed.v1": UserRenamed;
+  "notes.attached.v1": NoteAttached;
   "notes.created.v1": NoteCreated;
   "notes.deleted.v1": NoteDeleted;
   "notes.done_set.v1": NoteDoneSet;
@@ -375,8 +442,8 @@ export interface OfflineOp {
 /** Discriminated union of all envelopes: switch on .name to narrow .data. */
 export type AnyEnvelope = { [N in EventName]: Envelope<N> }[EventName];
 
-export const actionNames: readonly ActionName[] = ["agent.ask.v1", "agent.decide.v1", "agent.delete_thread.v1", "agent.retry.v1", "agent.revoke_key.v1", "agent.stop.v1", "notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.move.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
-export const eventNames: readonly EventName[] = ["agent.asked.v1", "agent.decided.v1", "agent.key_added.v1", "agent.key_revoked.v1", "agent.proposed.v1", "agent.replied.v1", "agent.run_ended.v1", "agent.run_retried.v1", "agent.thread_deleted.v1", "agent.thread_started.v1", "agent.tool_ran.v1", "auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.moved.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];
+export const actionNames: readonly ActionName[] = ["agent.ask.v1", "agent.decide.v1", "agent.delete_thread.v1", "agent.remove_routine.v1", "agent.retry.v1", "agent.revoke_key.v1", "agent.run_routine.v1", "agent.set_routine.v1", "agent.stop.v1", "notes.attach.v1", "notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.move.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
+export const eventNames: readonly EventName[] = ["agent.asked.v1", "agent.decided.v1", "agent.key_added.v1", "agent.key_revoked.v1", "agent.proposed.v1", "agent.replied.v1", "agent.routine_removed.v1", "agent.routine_set.v1", "agent.run_ended.v1", "agent.run_retried.v1", "agent.thread_deleted.v1", "agent.thread_started.v1", "agent.tool_ran.v1", "auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.attached.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.moved.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];
 
 /** Actions that may be queued offline, and how each applies to its collection. */
 export const offline: Partial<Record<ActionName, OfflineOp>> = {

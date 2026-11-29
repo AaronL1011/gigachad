@@ -33,6 +33,17 @@ type Tool struct {
 	Schema   json.RawMessage
 }
 
+// Proposed is the tool as it is where every change is proposed (a routine's
+// run): an action needs approval, whatever its autonomy.
+func (t *Tool) Proposed() *Tool {
+	if t.Query || t.Autonomy == catalog.Confirm {
+		return t
+	}
+	p := *t
+	p.Autonomy = catalog.Confirm
+	return &p
+}
+
 // Description is what the model reads.
 func (t *Tool) Description() string {
 	d := t.Doc

@@ -15,7 +15,6 @@ package reactor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -23,17 +22,17 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/worker"
 )
 
 // MaxDeliver bounds attempts. After the last one the event is logged and dropped.
 const MaxDeliver = 8
-
-// backoff is the wait before each redelivery.
-var backoff = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
 type reg struct {
 	name    string
@@ -55,9 +54,6 @@ func Timeout(d time.Duration) Option { return func(r *reg) { r.timeout = d } }
 // one at a time, in order). Use it for slow, independent work such as calling a
 // model; ordering between events is then up to the handler.
 func Concurrency(n int) Option { return func(r *reg) { r.workers = max(n, 1) } }
-
-// heartbeat is how often a running handler tells JetStream it's still working.
-const heartbeat = 20 * time.Second
 
 // Set holds every reactor.
 type Set struct {
@@ -118,7 +114,7 @@ func (s *Set) Start(ctx context.Context, el *eventlog.Log) error {
 			FilterSubject: eventlog.EventFilter(def.Name),
 			DeliverPolicy: jetstream.DeliverNewPolicy,
 			AckPolicy:     jetstream.AckExplicitPolicy,
-			AckWait:       time.Minute,
+			AckWait:       worker.AckWait,
 			MaxDeliver:    MaxDeliver,
 			MaxAckPending: max(64, 2*r.workers),
 		})
@@ -161,11 +157,10 @@ func (s *Set) handle(ctx context.Context, r reg, m jetstream.Msg) {
 	err = s.proj.WaitFor(wctx, env.Seq)
 	cancel()
 	if err == nil {
-		hctx, cancel := context.WithTimeout(ctx, r.timeout)
-		stop := keepAlive(m)
-		err = safely(func() error { return r.fn(hctx, env) })
-		stop()
-		cancel()
+		rctx, span := tracing.Start(tracing.Parent(ctx, env.Trace), "react "+r.name, trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithAttributes(tracing.String("event.name", env.Name), tracing.Int64("event.seq", int64(env.Seq)), tracing.Int("attempt", attempt)))
+		err = worker.Run(rctx, m, r.timeout, func(ctx context.Context) error { return r.fn(ctx, env) })
+		tracing.End(span, err)
 	}
 	if err == nil {
 		_ = m.Ack()
@@ -180,34 +175,7 @@ func (s *Set) handle(ctx context.Context, r reg, m jetstream.Msg) {
 		_ = m.Term()
 		return
 	}
-	delay := backoff[min(attempt-1, len(backoff)-1)]
+	delay := worker.Delay(nil, attempt)
 	s.log.Warn("reactor failed, retrying", "reactor", r.name, "event", env.Name, "seq", env.Seq, "attempt", attempt, "in", delay, "err", err)
 	_ = m.NakWithDelay(delay)
-}
-
-// keepAlive holds off redelivery while a handler runs past part of AckWait.
-func keepAlive(m jetstream.Msg) (stop func()) {
-	done := make(chan struct{})
-	go func() {
-		t := time.NewTicker(heartbeat)
-		defer t.Stop()
-		for {
-			select {
-			case <-t.C:
-				_ = m.InProgress()
-			case <-done:
-				return
-			}
-		}
-	}()
-	return func() { close(done) }
-}
-
-func safely(fn func() error) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = errors.New(fmt.Sprint("panic: ", p))
-		}
-	}()
-	return fn()
 }

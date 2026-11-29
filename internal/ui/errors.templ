@@ -20,17 +20,17 @@ templ ActionSuccess(msg string) {
 
 // ActionErrorPage is the no-JavaScript fallback for a failed form post.
 templ ActionErrorPage(e *catalog.Error, back string) {
-	@Shell("Something needs fixing") {
+	@Shell(t(ctx, msg.ErrorTitle())) {
 		<section class="stack prose">
 			<p class="eyebrow">{ string(e.Code) }</p>
-			<h1>That didn’t work.</h1>
+			<h1>@msg.ErrorHeading()</h1>
 			<div class="alert" role="alert" data-code={ string(e.Code) }>
 				@errorDetails(e)
 			</div>
 			<p class="cluster">
-				<a class="btn" href={ templ.SafeURL(back) }>Go back</a>
+				<a class="btn" href={ templ.SafeURL(back) }>@msg.GoBack()</a>
 				if e.Code == "unauthorized" && SignInURL(ctx, back) != "" {
-					<a class="btn primary" href={ templ.SafeURL(SignInURL(ctx, back)) }>Sign in</a>
+					<a class="btn primary" href={ templ.SafeURL(SignInURL(ctx, back)) }>@msg.SignIn()</a>
 				}
 			</p>
 		</section>

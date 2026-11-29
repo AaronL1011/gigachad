@@ -1,7 +1,7 @@
 // Command dev is the development loop behind `make dev`:
 //
 //   - web: esbuild watches TS/CSS. The app hot-swaps CSS and reloads the page for JS.
-//   - templ: regenerates when a .templ file changes.
+//   - templ: regenerates when a .templ file changes; messages, when a messages/*.json does.
 //   - go: rebuilds and restarts the server when Go, templ or SQL changes. A failed build
 //     keeps the old server running.
 //
@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aaronl1011/bootstrap-template/internal/tools/msggen"
 	"github.com/aaronl1011/bootstrap-template/internal/tools/webbuild"
 )
 
@@ -49,8 +50,14 @@ func main() {
 	}()
 
 	var app *exec.Cmd
-	rebuild := func(templChanged bool) {
+	rebuild := func(templChanged, msgsChanged bool) {
 		start := time.Now()
+		if msgsChanged {
+			if err := msggen.Generate(".", os.Stderr); err != nil {
+				logf("messages: %v", err)
+				return
+			}
+		}
 		if templChanged {
 			if err := run("go", "tool", "templ", "generate", "-log-level", "error"); err != nil {
 				logf("templ: %v", err)
@@ -65,7 +72,7 @@ func main() {
 		logf("rebuilt in %s", time.Since(start).Round(time.Millisecond))
 	}
 
-	rebuild(true)
+	rebuild(true, true)
 	prev := snapshot()
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
@@ -77,11 +84,12 @@ func main() {
 		case <-t.C:
 		}
 		cur := snapshot()
-		var goChanged, templChanged bool
+		var goChanged, templChanged, msgsChanged bool
 		for p, m := range cur {
 			if prev[p] != m {
 				goChanged = true
 				templChanged = templChanged || strings.HasSuffix(p, ".templ")
+				msgsChanged = msgsChanged || isMessages(p)
 			}
 		}
 		for p := range prev {
@@ -91,7 +99,7 @@ func main() {
 		}
 		prev = cur
 		if goChanged {
-			rebuild(templChanged)
+			rebuild(templChanged, msgsChanged)
 			prev = snapshot() // ignore files written by the generator
 		}
 	}
@@ -141,16 +149,19 @@ func snapshot() map[string]string {
 		}
 		switch ext := filepath.Ext(p); {
 		case strings.HasSuffix(p, "_templ.go"):
-		case ext == ".go", ext == ".templ", ext == ".sql", p == "go.mod":
+		case ext == ".go", ext == ".templ", ext == ".sql", p == "go.mod", isMessages(p):
 			if info, err := d.Info(); err == nil {
 				out[p] = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 			}
 		}
 		return nil
 	})
-	// web/embed.go is the one Go file under web/.
-	if info, err := os.Stat("web/embed.go"); err == nil {
-		out["web/embed.go"] = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+	// web/embed.go is the one Go package under web/, with the browser's messages.
+	msgs, _ := filepath.Glob("web/messages/*.json")
+	for _, p := range append(msgs, "web/embed.go") {
+		if info, err := os.Stat(p); err == nil {
+			out[p] = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+		}
 	}
 	return out
 }
@@ -186,4 +197,9 @@ func loadDotEnv(path string) {
 
 func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "\033[2mdev %s\033[0m "+format+"\n", append([]any{time.Now().Format("15:04:05")}, args...)...)
+}
+
+// isMessages reports whether p is a messages/<locale>.json file.
+func isMessages(p string) bool {
+	return filepath.Ext(p) == ".json" && filepath.Base(filepath.Dir(p)) == "messages"
 }

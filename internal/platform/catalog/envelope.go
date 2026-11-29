@@ -20,6 +20,7 @@ type Meta struct {
 	Action    id.ID     `json:"action"`          // causation: the action that produced it
 	Time      time.Time `json:"time"`            // when it was committed
 	Clock     string    `json:"clock,omitempty"` // when it was decided, as an hlc.Timestamp (last-writer-wins)
+	Trace     string    `json:"-"`               // the W3C traceparent of the span that committed it, if traced
 }
 
 // Envelope is an event as stored and sent on the wire: metadata plus raw JSON data.

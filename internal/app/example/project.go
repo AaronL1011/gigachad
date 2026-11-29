@@ -3,9 +3,11 @@ package example
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example/store"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
 )
@@ -36,9 +38,27 @@ func project(p *projection.Projector) {
 			Rank: e.Data.Rank, Clock: e.Clock, Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
 		})
 	})
+	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteAttached]) error {
+		b, err := json.Marshal(e.Data.File)
+		if err != nil {
+			return err
+		}
+		return store.New(tx).AttachToNote(ctx, store.AttachToNoteParams{
+			Attachment: string(b), Version: int64(e.Seq), UpdatedAt: ts(e.Time), Tenant: e.Tenant, ID: e.Data.NoteID,
+		})
+	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[NoteDeleted]) error {
 		return store.New(tx).DeleteNote(ctx, store.DeleteNoteParams{Tenant: e.Tenant, ID: e.Data.NoteID})
 	})
+}
+
+// attachment reads the attachment column.
+func attachment(col string) blob.File {
+	var f blob.File
+	if col != "" {
+		_ = json.Unmarshal([]byte(col), &f)
+	}
+	return f
 }
 
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

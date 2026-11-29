@@ -11,6 +11,31 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 )
 
+const attachToNote = `-- name: AttachToNote :exec
+UPDATE example_notes
+SET attachment = ?1, version = ?2, updated_at = ?3
+WHERE tenant = ?4 AND id = ?5
+`
+
+type AttachToNoteParams struct {
+	Attachment string
+	Version    int64
+	UpdatedAt  string
+	Tenant     string
+	ID         id.ID
+}
+
+func (q *Queries) AttachToNote(ctx context.Context, arg AttachToNoteParams) error {
+	_, err := q.db.ExecContext(ctx, attachToNote,
+		arg.Attachment,
+		arg.Version,
+		arg.UpdatedAt,
+		arg.Tenant,
+		arg.ID,
+	)
+	return err
+}
+
 const deleteNote = `-- name: DeleteNote :exec
 DELETE FROM example_notes WHERE tenant = ? AND id = ?
 `
@@ -26,7 +51,7 @@ func (q *Queries) DeleteNote(ctx context.Context, arg DeleteNoteParams) error {
 }
 
 const getNote = `-- name: GetNote :one
-SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock, attachment FROM example_notes
 WHERE tenant = ? AND id = ?
 `
 
@@ -44,6 +69,7 @@ type GetNoteRow struct {
 	TitleClock string
 	DoneClock  string
 	RankClock  string
+	Attachment string
 }
 
 func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (GetNoteRow, error) {
@@ -58,6 +84,7 @@ func (q *Queries) GetNote(ctx context.Context, arg GetNoteParams) (GetNoteRow, e
 		&i.TitleClock,
 		&i.DoneClock,
 		&i.RankClock,
+		&i.Attachment,
 	)
 	return i, err
 }
@@ -138,7 +165,7 @@ func (q *Queries) ListDoneNotes(ctx context.Context, tenant string) ([]ListDoneN
 }
 
 const listNotes = `-- name: ListNotes :many
-SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock, attachment FROM example_notes
 WHERE tenant = ? ORDER BY rank, id
 `
 
@@ -151,6 +178,7 @@ type ListNotesRow struct {
 	TitleClock string
 	DoneClock  string
 	RankClock  string
+	Attachment string
 }
 
 func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow, error) {
@@ -171,6 +199,7 @@ func (q *Queries) ListNotes(ctx context.Context, tenant string) ([]ListNotesRow,
 			&i.TitleClock,
 			&i.DoneClock,
 			&i.RankClock,
+			&i.Attachment,
 		); err != nil {
 			return nil, err
 		}

@@ -14,7 +14,7 @@ templ Dialog(id, title string, open bool) {
 	<dialog id={ id } class="dialog" aria-labelledby={ id + "-title" } closedby="any" data-open?={ open } data-remove?={ open }>
 		<header class="dialog-header cluster" data-justify="between">
 			<h2 id={ id + "-title" }>{ title }</h2>
-			<button type="button" class="btn ghost" commandfor={ id } command="close" aria-label="Close">✕</button>
+			<button type="button" class="btn ghost" commandfor={ id } command="close" aria-label={ t(ctx, msg.Close()) }>✕</button>
 		</header>
 		<div class="dialog-body stack">
 			{ children... }

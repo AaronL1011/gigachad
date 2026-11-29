@@ -29,6 +29,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
@@ -110,6 +111,9 @@ func live(h *stream.Hub, q *store.Queries) {
 	stream.On(h, Channel, func(ctx context.Context, e catalog.Event[NoteDoneSet]) templ.Component {
 		return row(ctx, e.Meta, morphed)
 	})
+	stream.On(h, Channel, func(ctx context.Context, e catalog.Event[NoteAttached]) templ.Component {
+		return row(ctx, e.Meta, attached)
+	})
 	stream.On(h, Channel, func(ctx context.Context, e catalog.Event[NoteMoved]) templ.Component {
 		notes, err := q.ListNotes(ctx, e.Tenant)
 		if err != nil {
@@ -124,8 +128,9 @@ func live(h *stream.Hub, q *store.Queries) {
 
 // entry is one line of a note's history.
 type entry struct {
-	Who, What string
-	At        time.Time
+	Who  string
+	What i18n.Msg
+	At   time.Time
 }
 
 // history reads a note's events from the log (the source of truth), so it shows
@@ -157,29 +162,34 @@ func history(w http.ResponseWriter, r *http.Request, k *kernel.Kernel, q *store.
 		entries = append(entries, entry{Who: name, What: describe(env), At: env.Time})
 	}
 	slices.Reverse(entries) // newest first
-	httpx.Render(w, r, http.StatusOK, historyModal(httpx.IsHTMX(r), n.Title, entries))
+	httpx.Render(w, r, http.StatusOK, historyModal(httpx.IsHTMX(r), n, entries))
 }
 
-func describe(env catalog.Envelope) string {
+func describe(env catalog.Envelope) i18n.Msg {
 	var d struct {
 		Title string `json:"title"`
 		Done  bool   `json:"done"`
+		File  struct {
+			Name string `json:"name"`
+		} `json:"file"`
 	}
 	_ = json.Unmarshal(env.Data, &d)
 	switch env.Name {
 	case "notes.created.v1":
-		return "created it as “" + d.Title + "”"
+		return msg.DidCreated(d.Title)
 	case "notes.renamed.v1":
-		return "renamed it to “" + d.Title + "”"
+		return msg.DidRenamed(d.Title)
 	case "notes.done_set.v1":
 		if d.Done {
-			return "marked it done"
+			return msg.DidDone()
 		}
-		return "marked it not done"
+		return msg.DidUndone()
 	case "notes.moved.v1":
-		return "moved it"
+		return msg.DidMoved()
+	case "notes.attached.v1":
+		return msg.DidAttached(d.File.Name)
 	}
-	return env.Name
+	return i18n.Msg{Key: env.Name}
 }
 
 func historyURL(noteID string) string { return "/example/notes/" + noteID + "/history" }

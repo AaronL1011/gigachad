@@ -65,3 +65,9 @@ sql:
             go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
           - column: agent_keys.id
             go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_routines.id
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_routines.last_thread
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_threads.routine
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID

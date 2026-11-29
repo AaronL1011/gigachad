@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/db"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
@@ -27,6 +28,9 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Request is one action invocation.
@@ -63,11 +67,19 @@ type Dispatcher struct {
 	Limiter limit.Limiter
 	// Clock stamps actions for last-writer-wins merges (the kernel names it after the node).
 	Clock *hlc.Clock
+	// Files stores uploads for actions that take files (blob.File fields); nil
+	// refuses them.
+	Files *blob.Files
+
+	metrics struct{ duration metric.Float64Histogram }
 }
 
 // New creates a dispatcher. It can't dispatch until Attach provides the event log.
 func New(c *catalog.Catalog, d *db.DB, p *projection.Projector, log *slog.Logger) *Dispatcher {
-	return &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10, Limiter: limit.Unlimited{}, Clock: hlc.New("", nil)}
+	disp := &Dispatcher{cat: c, db: d, proj: p, log: log, MaxAttempts: 10, Limiter: limit.Unlimited{}, Clock: hlc.New("", nil)}
+	disp.metrics.duration, _ = tracing.Meter().Float64Histogram("app.action.duration", metric.WithUnit("s"),
+		metric.WithDescription("Action dispatch time, by action and outcome"))
+	return disp
 }
 
 // Attach wires the event log once the bus is up.
@@ -89,7 +101,42 @@ func (d *Dispatcher) Do(ctx context.Context, who identity.Principal, v any) (Res
 }
 
 // Dispatch runs one action to completion.
-func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) {
+func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (res Result, err error) {
+	start := time.Now()
+	name := req.Name
+	if req.Value != nil {
+		if def, ok := d.cat.ActionFor(reflect.TypeOf(req.Value)); ok {
+			name = def.Name
+		}
+	}
+	ctx, span := tracing.Start(ctx, "action "+name, trace.WithAttributes(
+		tracing.String("action.name", name), tracing.String("tenant", req.Who.Tenant), tracing.String("actor", req.Who.Actor)))
+	defer func() {
+		outcome := "ok"
+		var ce *catalog.Error
+		switch {
+		case res.Duplicate:
+			outcome = "duplicate"
+		case errors.As(err, &ce):
+			outcome = string(ce.Code)
+		case err != nil:
+			outcome = "error"
+		}
+		span.SetAttributes(tracing.String("action.outcome", outcome), tracing.Int64("action.seq", int64(res.Seq)), tracing.Int("action.events", len(res.Events)))
+		if req.Who.Agent != "" {
+			span.SetAttributes(tracing.String("agent", req.Who.Agent))
+		}
+		if ce == nil {
+			tracing.End(span, err)
+		} else {
+			span.End() // a refused action is an answer, not a failure
+		}
+		d.metrics.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(tracing.String("action", name), tracing.String("outcome", outcome)))
+	}()
+	return d.dispatch(ctx, req)
+}
+
+func (d *Dispatcher) dispatch(ctx context.Context, req Request) (Result, error) {
 	def, err := d.lookup(req)
 	if err != nil {
 		return Result{}, err
@@ -118,6 +165,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
+	if v, err = d.checkFiles(ctx, def, req.Who.Tenant, v); err != nil {
+		return Result{}, err
+	}
 	if req.ID.IsZero() {
 		req.ID = id.New()
 	}
@@ -137,13 +187,21 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 	for attempt := 1; ; attempt++ {
 		cmd := catalog.NewCmd(d.cat, req.ID, def.Name, req.Who, time.Now().UTC())
 		cmd.Clock = clock
-		if err := def.Handle(ctx, cmd, v); err != nil {
+		hctx, hs := tracing.Start(ctx, "handle", trace.WithAttributes(tracing.Int("attempt", attempt)))
+		err := def.Handle(hctx, cmd, v)
+		if err == nil {
+			err = cmd.Err()
+		}
+		hs.End()
+		if err != nil {
 			return res, err
 		}
-		if err := cmd.Err(); err != nil {
-			return res, err
+		actx, as := tracing.Start(ctx, "append", trace.WithAttributes(tracing.Int("events", len(cmd.Events()))))
+		envs, err := d.el.Append(actx, cmd)
+		if errors.Is(err, eventlog.ErrConflict) {
+			as.SetAttributes(tracing.Bool("conflict", true))
 		}
-		envs, err := d.el.Append(ctx, cmd)
+		as.End()
 		switch {
 		case err == nil:
 			res.Events = envs
@@ -236,6 +294,8 @@ func (d *Dispatcher) Query(ctx context.Context, who identity.Principal, name str
 	if !ok {
 		return nil, catalog.NotFound("unknown query " + name)
 	}
+	ctx, span := tracing.Start(ctx, "query "+name, trace.WithAttributes(tracing.String("query.name", name), tracing.String("tenant", who.Tenant)))
+	defer span.End()
 	if err := def.Authorize(who); err != nil {
 		return nil, err
 	}

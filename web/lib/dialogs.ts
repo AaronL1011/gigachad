@@ -9,6 +9,8 @@
  *    so do plain forms carrying hx-confirm.
  */
 
+import { t } from "./i18n.ts";
+
 export function installDialogs(): void {
   const openIn = (root: Element): void => {
     if (root.matches("dialog[data-open]")) open(root as HTMLDialogElement);
@@ -95,7 +97,7 @@ function actionLabel(el: Element, ev?: Event): string {
       ? ev.submitter
       : (el.closest("button") ?? el.querySelector("button"));
   const text = by?.getAttribute("aria-label") ?? by?.textContent ?? "";
-  return text.trim() || "Confirm";
+  return text.trim() || t("confirm");
 }
 
 /** Ask the user to confirm, in a modal dialog. Resolves true if they did. */
@@ -123,8 +125,8 @@ export function confirmDialog(
       b.textContent = label;
       return b;
     };
-    const cancel = button(opts.cancel ?? "Cancel", "cancel", "btn ghost");
-    form.append(cancel, button(opts.confirm ?? "Confirm", "ok", "btn primary"));
+    const cancel = button(opts.cancel ?? t("cancel"), "cancel", "btn ghost");
+    form.append(cancel, button(opts.confirm ?? t("confirm"), "ok", "btn primary"));
     d.append(p, form);
     d.addEventListener(
       "close",

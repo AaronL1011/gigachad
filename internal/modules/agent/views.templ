@@ -2,6 +2,7 @@ package agent
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/modules/agent/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/llm"
@@ -15,7 +16,8 @@ templ Page(p page) {
 			<nav class="agent-side stack" data-gap="xs" aria-label="Conversations">
 				<a class="btn" href={ templ.SafeURL(Path) } data-command="New conversation">New conversation</a>
 				@threadList(p.Threads)
-				<a class="muted agent-connections" href={ templ.SafeURL(ConnectionsPath) }>Connections</a>
+				<a class="muted agent-connections" href={ templ.SafeURL(RoutinesPath) }>Routines</a>
+				<a class="muted" href={ templ.SafeURL(ConnectionsPath) }>Connections</a>
 			</nav>
 			<section class="agent-main stack" data-gap="m">
 				if p.Fresh {
@@ -28,7 +30,12 @@ templ Page(p page) {
 					</div>
 				} else {
 					<div class="cluster" data-justify="between">
-						<h1 class="agent-title">{ pageTitle(p) }</h1>
+						<div class="stack" data-gap="3xs">
+							if p.View.Kind() == KindRoutine {
+								<p class="eyebrow"><a href={ templ.SafeURL(RoutinesPath) }>Routine</a> · { day(p.View.Thread.CreatedAt) }</p>
+							}
+							<h1 class="agent-title">{ pageTitle(p) }</h1>
+						</div>
 						if p.View.Thread != nil {
 							@ui.ActionPost("agent.delete_thread.v1", Path, templ.Attributes{"hx-confirm": "Delete this conversation?"}) {
 								<input type="hidden" name="thread_id" value={ p.View.ID.String() }/>
@@ -41,7 +48,7 @@ templ Page(p page) {
 					@transcript(p.View)
 				</div>
 				<div id={ "draft-" + p.View.ID.String() } class="agent-msg agent-draft" aria-hidden="true"></div>
-				if p.View.Kind() == KindChat {
+				if p.View.Kind() != KindConnection {
 					@composer(p)
 				}
 			</section>
@@ -211,7 +218,7 @@ templ statusLine(v threadView) {
 			</div>
 		case StatusWaiting:
 			<p class="muted agent-status">
-				if v.Kind() == KindChat {
+				if v.Kind() != KindConnection {
 					Waiting for your decision. Asking something else declines what's waiting.
 				} else {
 					Waiting for your decision.
@@ -364,4 +371,86 @@ func presets() string {
 		out += p
 	}
 	return out
+}
+
+templ routinesView(p routinesPage) {
+	@ui.Shell("Routines") {
+		<section class="stack" data-gap="l">
+			<div class="stack" data-gap="2xs">
+				<p class="eyebrow"><a href={ templ.SafeURL(Path) }>{ p.Name }</a></p>
+				<h1>Routines</h1>
+				<p class="lede prose">
+					Things for the { p.Name } to do on a schedule, as you. It works unattended, so it changes nothing itself: it proposes, and
+					you decide in the run's conversation.
+				</p>
+				if !p.Models {
+					<p class="notice">No model is connected yet, so routines can't run. <a href={ templ.SafeURL(ConnectionsPath) }>Connect one</a>.</p>
+				}
+			</div>
+			if len(p.Routines) > 0 {
+				<ul id="routines" class="stack" data-gap="s" role="list">
+					for _, rt := range p.Routines {
+						<li class="card stack" data-gap="xs">
+							<div class="cluster" data-justify="between">
+								<strong>{ rt.Name }</strong>
+								<span class="cluster" data-gap="2xs">
+									@ui.ActionPost("agent.run_routine.v1", Path+"/"+rt.Run.String(), templ.Attributes{}) {
+										<input type="hidden" name="routine_id" value={ rt.ID.String() }/>
+										<input type="hidden" name="thread_id" value={ rt.Run.String() }/>
+										<button class="btn">Run now</button>
+									}
+									@ui.ActionPost("agent.remove_routine.v1", RoutinesPath, templ.Attributes{"hx-confirm": "Delete the routine " + rt.Name + "? Its past runs stay."}) {
+										<input type="hidden" name="routine_id" value={ rt.ID.String() }/>
+										<button class="btn ghost">Delete</button>
+									}
+								</span>
+							</div>
+							<p class="prose agent-instructions">{ rt.Instructions }</p>
+							<p class="muted">
+								{ rt.When }
+								if !rt.Next.IsZero() {
+									· next <time datetime={ rt.Next.UTC().Format(time.RFC3339) }>{ rt.Next.Format("Mon 2 Jan 15:04 MST") }</time>
+								}
+								if !rt.LastThread.IsZero() {
+									· <a href={ templ.SafeURL(Path + "/" + rt.LastThread.String()) }>last run</a>
+								}
+							</p>
+						</li>
+					}
+				</ul>
+			}
+			<div class="stack card" data-gap="s">
+				<h2>New routine</h2>
+				@ui.ActionPost("agent.set_routine.v1", RoutinesPath, templ.Attributes{"class": "stack", "data-gap": "xs"}) {
+					<input type="hidden" name="routine_id" value={ p.New.String() }/>
+					<label class="stack" data-gap="3xs">
+						Name
+						<input class="input" name="name" required maxlength="60" placeholder="e.g. Morning tidy-up" autocomplete="off"/>
+					</label>
+					<label class="stack" data-gap="3xs">
+						What to do
+						<textarea class="input" name="instructions" required maxlength="4000" rows="3" placeholder="e.g. Look through yesterday's notes and propose marking the finished ones done."></textarea>
+					</label>
+					<div class="cluster">
+						<label class="stack grow" data-gap="3xs">
+							When (cron: minute hour day month weekday)
+							<input class="input" name="schedule" required list="routine-schedules" value="0 9 * * 1-5" autocomplete="off" spellcheck="false"/>
+						</label>
+						<label class="stack" data-gap="3xs">
+							Time zone
+							<input class="input" name="zone" value="UTC" placeholder="e.g. Europe/Berlin" autocomplete="off" spellcheck="false"/>
+						</label>
+					</div>
+					<datalist id="routine-schedules">
+						for _, s := range schedules {
+							<option value={ s.Cron } label={ s.Label }></option>
+						}
+					</datalist>
+					<div>
+						<button class="btn primary">Create routine</button>
+					</div>
+				}
+			</div>
+		</section>
+	}
 }

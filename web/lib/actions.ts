@@ -7,8 +7,10 @@
  * The same endpoint serves htmx forms. Those get an Idempotency-Key per submission
  * from the hook below (form behaviours live in forms.ts).
  */
+
 import { toast } from "../components/toast-stack.ts";
 import { type ActionName, type Actions, offline } from "../gen/catalog.ts";
+import { t } from "./i18n.ts";
 import { uuidv7 } from "./id.ts";
 
 export interface ActionResult {
@@ -92,7 +94,7 @@ export async function post(
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
   const body: unknown = await res.json().catch(() => ({
-    error: { code: "unavailable", message: `Request failed (${res.status})` },
+    error: { code: "unavailable", message: t("request.failed", { status: res.status }) },
   }));
   if (!res.ok) throw new ActionError((body as { error: ActionErrorBody }).error, res.status);
   return body as ActionResult;
@@ -108,10 +110,7 @@ export function installActionHooks(): void {
       .detail;
     const action = ctx?.request?.action ?? "";
     if (!(error instanceof TypeError) || !new URL(action, location.href).pathname.startsWith("/a/")) return;
-    toast(
-      navigator.onLine ? "Couldn’t reach the server. Try again." : "You’re offline. This needs a connection.",
-      "error",
-    );
+    toast(navigator.onLine ? t("request.unreachable") : t("request.offline"), "error");
   });
   document.addEventListener("htmx:config:request", (e) => {
     const { ctx } = (

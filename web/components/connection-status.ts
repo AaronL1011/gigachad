@@ -1,4 +1,5 @@
 import { BaseElement, define } from "../lib/element.ts";
+import { t } from "../lib/i18n.ts";
 import { type StreamState, streamState } from "../lib/stream.ts";
 
 /**
@@ -14,7 +15,7 @@ export class ConnectionStatus extends BaseElement {
     const render = (s: StreamState): void => {
       const st = !navigator.onLine ? "offline" : hasStream() ? s : "online";
       this.dataset.state = st;
-      this.textContent = labels[st];
+      this.textContent = t(`status.${st}`);
     };
     document.addEventListener("stream:state", (e) => render((e as CustomEvent<StreamState>).detail), {
       signal,
@@ -24,13 +25,6 @@ export class ConnectionStatus extends BaseElement {
     render(streamState());
   }
 }
-
-const labels: Record<StreamState | "online", string> = {
-  live: "Live",
-  connecting: "Connecting…",
-  offline: "Offline",
-  online: "Online",
-};
 
 define("connection-status", ConnectionStatus);
 

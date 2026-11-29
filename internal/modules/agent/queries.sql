@@ -5,8 +5,8 @@ SELECT * FROM agent_threads WHERE tenant = ? AND id = ?;
 SELECT * FROM agent_threads WHERE tenant = ? AND actor = ? ORDER BY updated_at DESC, id DESC LIMIT 50;
 
 -- name: InsertThread :exec
-INSERT INTO agent_threads (tenant, id, actor, kind, title, endpoint, status, version, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?);
+INSERT INTO agent_threads (tenant, id, actor, kind, title, endpoint, routine, status, version, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?);
 
 -- name: TouchThread :exec
 UPDATE agent_threads SET version = ?, updated_at = ? WHERE tenant = ? AND id = ?;
@@ -70,3 +70,22 @@ SELECT * FROM agent_keys WHERE hash = ?;
 
 -- name: ListKeys :many
 SELECT * FROM agent_keys WHERE tenant = ? AND actor = ? ORDER BY created_at DESC;
+
+-- name: UpsertRoutine :exec
+INSERT INTO agent_routines (tenant, id, actor, name, instructions, schedule, zone, version, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (tenant, id) DO UPDATE SET
+    name = excluded.name, instructions = excluded.instructions, schedule = excluded.schedule,
+    zone = excluded.zone, version = excluded.version;
+
+-- name: DeleteRoutine :exec
+DELETE FROM agent_routines WHERE tenant = ? AND id = ?;
+
+-- name: GetRoutine :one
+SELECT * FROM agent_routines WHERE tenant = ? AND id = ?;
+
+-- name: ListRoutines :many
+SELECT * FROM agent_routines WHERE tenant = ? AND actor = ? ORDER BY created_at, id;
+
+-- name: RoutineRan :exec
+UPDATE agent_routines SET last_thread = ?, last_run = ? WHERE tenant = ? AND id = ?;

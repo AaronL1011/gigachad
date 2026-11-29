@@ -42,6 +42,20 @@ type AgentKey struct {
 	CreatedAt string
 }
 
+type AgentRoutine struct {
+	Tenant       string
+	ID           id.ID
+	Actor        string
+	Name         string
+	Instructions string
+	Schedule     string
+	Zone         string
+	Version      int64
+	LastThread   id.ID
+	LastRun      string
+	CreatedAt    string
+}
+
 type AgentThread struct {
 	Tenant    string
 	ID        id.ID
@@ -55,4 +69,5 @@ type AgentThread struct {
 	TokensOut int64
 	CreatedAt string
 	UpdatedAt string
+	Routine   id.ID
 }

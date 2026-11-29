@@ -44,6 +44,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/modules/agent/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/jobs"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/llm"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/llm/fake"
@@ -63,6 +64,7 @@ const Channel = "agent"
 const (
 	Path            = "/assistant"
 	ConnectionsPath = "/assistant/connections"
+	RoutinesPath    = "/assistant/routines"
 	MCPPath         = "/mcp"
 )
 
@@ -170,16 +172,24 @@ func install(k *kernel.Kernel, o Options) error {
 	})
 	projection.AfterCommit(k.Projector, func(_ context.Context, e catalog.Event[ThreadDeleted]) { b.r.cancel(e.Tenant, e.Aggregate) })
 
+	// Routines: a reactor keeps each one's schedule in step; each firing is a job.
+	reactor.On(k.Reactors, "agent-routine-set", func(ctx context.Context, e catalog.Event[RoutineSet]) error { return b.syncRoutine(ctx, e.Meta) })
+	reactor.On(k.Reactors, "agent-routine-removed", func(ctx context.Context, e catalog.Event[RoutineRemoved]) error { return b.syncRoutine(ctx, e.Meta) })
+	jobs.Define(k.Jobs, "agent.routine_due.v1", b.due, jobs.Retries(3), jobs.Timeout(time.Minute))
+
 	member := func(fn http.HandlerFunc) http.Handler { return k.RequireMember(fn) }
 	k.Handle("GET "+Path, member(b.index))
 	k.Handle("GET "+Path+"/{id}", member(b.thread))
 	k.Handle("GET "+ConnectionsPath, member(b.connections))
+	k.Handle("GET "+RoutinesPath, member(b.routines))
 	k.Handle("POST "+ConnectionsPath+"/keys", member(b.createKey))
 	k.Handle("POST "+MCPPath, http.HandlerFunc(b.mcp))
 	k.Handle("GET "+MCPPath, http.HandlerFunc(mcpNoStream))
 	k.Handle("DELETE "+MCPPath, http.HandlerFunc(mcpNoStream))
 
 	k.AddCommand(ui.Command{Label: "Ask the " + o.Name, Href: Path, Group: "Go to", Keywords: "assistant agent ai chat",
+		If: func(p identity.Principal) bool { return p.InTenant() }})
+	k.AddCommand(ui.Command{Label: "Routines", Href: RoutinesPath, Group: "Go to", Keywords: "assistant schedule cron recurring automation",
 		If: func(p identity.Principal) bool { return p.InTenant() }})
 	k.AddCommand(ui.Command{Label: "Agent connections", Href: ConnectionsPath, Group: "Go to", Keywords: "assistant mcp api key model",
 		If: func(p identity.Principal) bool { return p.InTenant() }})

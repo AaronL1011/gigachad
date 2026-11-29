@@ -39,11 +39,14 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 )
 
 // RingSize is how many rendered events each node keeps for reconnects.
@@ -66,8 +69,38 @@ type frame struct {
 	tenant string
 	actor  string // who caused it (private channels deliver only to them)
 	name   string
-	html   map[string][]byte // channel → SSE "data:" lines
+	html   map[string][]byte // channel → SSE "data:" lines, in the source locale
 	json   []byte            // SSE "data:" line with the envelope JSON
+	trace  string            // traceparent of its render span, when traced
+
+	// Other locales: rendered with the frame for those open streams use, and
+	// on demand (a reconnect) for the rest.
+	hub    *Hub
+	env    catalog.Envelope
+	mu     sync.Mutex
+	locale map[string]map[string][]byte // locale → channel → data
+}
+
+// in is the frame's HTML in a locale.
+func (f *frame) in(locale string) map[string][]byte {
+	if locale == "" || locale == i18n.Source || f.hub == nil {
+		return f.html
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m, ok := f.locale[locale]; ok {
+		return m
+	}
+	l := i18n.Default.Locale(locale)
+	if l == nil {
+		return f.html
+	}
+	m := f.hub.renderHTML(i18n.With(f.hub.BaseContext(), l), f.env, f.hub.renderers[f.env.Name])
+	if f.locale == nil {
+		f.locale = map[string]map[string][]byte{}
+	}
+	f.locale[locale] = m
+	return m
 }
 
 // Hub fans committed events out to stream connections.
@@ -91,9 +124,10 @@ type Hub struct {
 	inbox   [][]catalog.Envelope
 	inReady chan struct{}
 
-	nc     *nats.Conn
-	connMu sync.Mutex
-	conns  map[*conn]struct{}
+	nc      *nats.Conn
+	connMu  sync.Mutex
+	conns   map[*conn]struct{}
+	locales map[string]int // open streams by locale (other than the source)
 
 	mu      sync.Mutex
 	ring    []*frame // ascending seq
@@ -111,6 +145,7 @@ func New(c *catalog.Catalog, p *projection.Projector, log *slog.Logger) *Hub {
 		channels:    map[string]bool{},
 		private:     map[string]bool{},
 		conns:       map[*conn]struct{}{},
+		locales:     map[string]int{},
 		inReady:     make(chan struct{}, 1),
 		changed:     make(chan struct{}),
 	}
@@ -216,6 +251,7 @@ func (s Selector) matches(p identity.Principal) bool {
 type conn struct {
 	who      identity.Principal
 	channels []string
+	locale   string
 	once     sync.Once
 	reset    chan struct{}
 	push     chan []byte // encoded SSE messages (Push)
@@ -246,26 +282,46 @@ func (h *Hub) ResetLocal(sel Selector) {
 	}
 }
 
-func (h *Hub) track(who identity.Principal, channels []string) (*conn, func()) {
-	c := &conn{who: who, channels: channels, reset: make(chan struct{}), push: make(chan []byte, 256)}
+func (h *Hub) track(who identity.Principal, channels []string, locale string) (*conn, func()) {
+	c := &conn{who: who, channels: channels, locale: locale, reset: make(chan struct{}), push: make(chan []byte, 256)}
 	h.connMu.Lock()
 	h.conns[c] = struct{}{}
+	if locale != i18n.Source {
+		h.locales[locale]++
+	}
 	h.connMu.Unlock()
 	return c, func() {
 		h.connMu.Lock()
 		delete(h.conns, c)
+		if locale != i18n.Source {
+			if h.locales[locale]--; h.locales[locale] <= 0 {
+				delete(h.locales, locale)
+			}
+		}
 		h.connMu.Unlock()
 	}
 }
 
-// push is one ephemeral partial on its way to matching connections.
-type push struct {
-	Sel     Selector `json:"sel"`
-	Channel string   `json:"ch"`
-	Data    []byte   `json:"data"` // SSE data lines
+// inUse lists the locales (other than the source) open streams use.
+func (h *Hub) inUse() []string {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	out := make([]string, 0, len(h.locales))
+	for l := range h.locales {
+		out = append(out, l)
+	}
+	return out
 }
 
-// Push renders c once and sends it to the open streams on channel that sel
+// push is one ephemeral partial on its way to matching connections.
+type push struct {
+	Sel     Selector          `json:"sel"`
+	Channel string            `json:"ch"`
+	Data    []byte            `json:"data"`              // SSE data lines, in the source locale
+	Locales map[string][]byte `json:"locales,omitempty"` // and in every other locale
+}
+
+// Push renders c once (per locale) and sends it to the open streams on channel that sel
 // matches, on every node. It isn't an event: it has no sequence, isn't kept for
 // reconnects and may be dropped by a slow client, so use it for things a later
 // event supersedes (streamed text, progress). sel must name a tenant, and an
@@ -279,11 +335,22 @@ func (h *Hub) Push(ctx context.Context, sel Selector, channel string, c templ.Co
 	case h.private[channel] && sel.Actor == "":
 		return fmt.Errorf("stream: push to private channel %q needs an actor", channel)
 	}
-	var buf bytes.Buffer
-	if err := c.Render(h.BaseContext(), &buf); err != nil {
-		return err
+	var p push
+	p.Sel, p.Channel = sel, channel
+	for _, l := range i18n.Default.Locales() {
+		var buf bytes.Buffer
+		if err := c.Render(i18n.With(h.BaseContext(), l), &buf); err != nil {
+			return err
+		}
+		if l.String() == i18n.Source {
+			p.Data = dataLines(buf.Bytes())
+		} else {
+			if p.Locales == nil {
+				p.Locales = map[string][]byte{}
+			}
+			p.Locales[l.String()] = dataLines(buf.Bytes())
+		}
 	}
-	p := push{Sel: sel, Channel: channel, Data: dataLines(buf.Bytes())}
 	if h.nc == nil {
 		h.pushLocal(p)
 		return nil
@@ -296,13 +363,17 @@ func (h *Hub) Push(ctx context.Context, sel Selector, channel string, c templ.Co
 }
 
 func (h *Hub) pushLocal(p push) {
-	msg := append(slices.Clip(p.Data), '\n')
 	h.connMu.Lock()
 	defer h.connMu.Unlock()
 	for c := range h.conns {
 		if !p.Sel.matches(c.who) || !slices.Contains(c.channels, p.Channel) {
 			continue
 		}
+		data := p.Data
+		if d, ok := p.Locales[c.locale]; ok {
+			data = d
+		}
+		msg := append(slices.Clip(data), '\n')
 		select {
 		case c.push <- msg:
 		default: // a client this far behind gets the next event instead
@@ -392,10 +463,36 @@ func (h *Hub) render(ctx context.Context, env catalog.Envelope) *frame {
 	if len(regs) == 0 {
 		return nil
 	}
-	f := &frame{seq: env.Seq, tenant: env.Tenant, actor: env.Actor, name: env.Name, html: map[string][]byte{}}
+	f := &frame{seq: env.Seq, tenant: env.Tenant, actor: env.Actor, name: env.Name, hub: h, env: env}
 	rctx := h.BaseContext()
+	if tracing.Enabled() && env.Trace != "" {
+		var span trace.Span
+		rctx, span = tracing.Start(tracing.Parent(rctx, env.Trace), "stream "+env.Name,
+			trace.WithAttributes(tracing.Int64("event.seq", int64(env.Seq)), tracing.Int("renderers", len(regs))))
+		defer span.End()
+		f.trace = tracing.Traceparent(rctx)
+	}
+	f.html = h.renderHTML(rctx, env, regs)
+	if len(f.html) > 0 {
+		for _, l := range h.inUse() { // as it is now, for everyone watching in another language
+			if loc := i18n.Default.Locale(l); loc != nil {
+				if f.locale == nil {
+					f.locale = map[string]map[string][]byte{}
+				}
+				f.locale[l] = h.renderHTML(i18n.With(rctx, loc), env, regs)
+			}
+		}
+	}
+	b, _ := json.Marshal(env)
+	f.json = dataLines(b)
+	return f
+}
+
+// renderHTML renders an event for each channel that carries it, in ctx's locale.
+func (h *Hub) renderHTML(ctx context.Context, env catalog.Envelope, regs []renderReg) map[string][]byte {
+	out := map[string][]byte{}
 	for _, r := range regs {
-		c, err := r.fn(rctx, env)
+		c, err := r.fn(ctx, env)
 		if err != nil {
 			h.log.ErrorContext(ctx, "render", "event", env.Name, "seq", env.Seq, "err", err)
 			continue
@@ -404,15 +501,13 @@ func (h *Hub) render(ctx context.Context, env catalog.Envelope) *frame {
 			continue
 		}
 		var buf bytes.Buffer
-		if err := c.Render(rctx, &buf); err != nil {
+		if err := c.Render(ctx, &buf); err != nil {
 			h.log.ErrorContext(ctx, "render", "event", env.Name, "seq", env.Seq, "err", err)
 			continue
 		}
-		f.html[r.channel] = append(f.html[r.channel], dataLines(buf.Bytes())...)
+		out[r.channel] = append(out[r.channel], dataLines(buf.Bytes())...)
 	}
-	b, _ := json.Marshal(env)
-	f.json = dataLines(b)
-	return f
+	return out
 }
 
 // dataLines encodes a payload as SSE data lines ("data: …\n" per line).
@@ -430,6 +525,7 @@ func dataLines(b []byte) []byte {
 type sub struct {
 	tenant   string
 	actor    string
+	locale   string
 	channels []string
 	private  map[string]bool
 	json     bool
@@ -488,12 +584,19 @@ func (s sub) sees(f *frame, ch string) bool {
 	return ok && (!s.private[ch] || (f.actor != "" && f.actor == s.actor))
 }
 
-// encode writes a frame as SSE messages for s.
-func (s sub) encode(w *bytes.Buffer, f *frame) {
+// encode writes a frame as SSE messages for s, reporting whether it wrote any.
+func (s sub) encode(w *bytes.Buffer, f *frame) bool {
 	id := fmt.Sprintf("id: %d\n", f.seq)
 	var html bool
+	var in map[string][]byte
 	for _, ch := range s.channels {
-		if d := f.html[ch]; s.sees(f, ch) && len(d) > 0 {
+		if !s.sees(f, ch) {
+			continue
+		}
+		if in == nil {
+			in = f.in(s.locale)
+		}
+		if d := in[ch]; len(d) > 0 {
 			if !html {
 				w.WriteString(id)
 				html = true
@@ -510,6 +613,7 @@ func (s sub) encode(w *bytes.Buffer, f *frame) {
 		w.Write(f.json)
 		w.WriteByte('\n')
 	}
+	return html || s.json
 }
 
 // replay renders (from, to] for s straight from the log.

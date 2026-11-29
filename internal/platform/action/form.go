@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 )
 
@@ -19,11 +20,27 @@ var textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 //
 // Keys starting with "_" are transport controls (_key, _next) and are ignored. Any
 // other unknown key is rejected, as JSON rejects unknown fields.
-func FormToJSON(t reflect.Type, form url.Values) ([]byte, error) {
+func FormToJSON(t reflect.Type, form url.Values) ([]byte, error) { return formToJSON(t, form, nil) }
+
+// formToJSON is FormToJSON with uploaded files for the struct's file fields.
+func formToJSON(t reflect.Type, form url.Values, files map[string][]blob.File) ([]byte, error) {
 	obj := map[string]any{}
 	known := map[string]bool{}
 	if err := formFields(t, form, obj, known); err != nil {
 		return nil, err
+	}
+	ff, err := fileFields(t)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range ff {
+		got := files[f.name]
+		switch {
+		case f.many && len(got) > 0:
+			obj[f.name] = got
+		case len(got) > 0:
+			obj[f.name] = got[0]
+		}
 	}
 	for k := range form {
 		if !known[k] && !strings.HasPrefix(k, "_") {
@@ -50,6 +67,14 @@ func formFields(t reflect.Type, form url.Values, obj map[string]any, known map[s
 			continue
 		}
 		known[name] = true
+		if f.Type == fileType || f.Type.Kind() == reflect.Slice && f.Type.Elem() == fileType {
+			for _, v := range form[name] {
+				if v != "" {
+					return catalog.Invalid(name, "must be a file")
+				}
+			}
+			continue // filled from the upload (formToJSON)
+		}
 		vals, ok := form[name]
 		if !ok || len(vals) == 0 {
 			continue

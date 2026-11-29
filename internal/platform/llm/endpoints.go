@@ -10,6 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 )
 
 // APIs an endpoint may speak.
@@ -249,5 +255,55 @@ func (r *Router) Stream(ctx context.Context, req Request) iter.Seq2[Chunk, error
 	if req.Model == "" {
 		req.Model = ep.Model
 	}
-	return p.Stream(ctx, req)
+	return traced(ctx, ep, req, p)
+}
+
+var tokens, _ = tracing.Meter().Int64Histogram("gen_ai.client.token.usage", metric.WithUnit("{token}"),
+	metric.WithDescription("Tokens used per model call"),
+	metric.WithExplicitBucketBoundaries(1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576))
+
+// traced wraps a model call in a GenAI client span ("chat <model>") and records
+// its token usage.
+func traced(ctx context.Context, ep Endpoint, req Request, p Provider) iter.Seq2[Chunk, error] {
+	return func(yield func(Chunk, error) bool) {
+		ctx, span := tracing.Start(ctx, "chat "+req.Model, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+			tracing.String("gen_ai.operation.name", "chat"), tracing.String("gen_ai.provider.name", ep.API),
+			tracing.String("gen_ai.request.model", req.Model), tracing.String("app.llm.endpoint", ep.Name),
+			tracing.Int("app.llm.messages", len(req.Messages)), tracing.Int("app.llm.tools", len(req.Tools))))
+		var err error
+		var usage *Usage
+		stop, chunks := "", 0
+		defer func() {
+			span.SetAttributes(tracing.Int("app.llm.chunks", chunks))
+			if stop != "" {
+				span.SetAttributes(attribute.StringSlice("gen_ai.response.finish_reasons", []string{stop}))
+			}
+			if usage != nil {
+				span.SetAttributes(tracing.Int("gen_ai.usage.input_tokens", usage.In), tracing.Int("gen_ai.usage.output_tokens", usage.Out))
+				attrs := func(kind string) metric.MeasurementOption {
+					return metric.WithAttributes(tracing.String("gen_ai.operation.name", "chat"), tracing.String("gen_ai.provider.name", ep.API),
+						tracing.String("gen_ai.request.model", req.Model), tracing.String("gen_ai.token.type", kind))
+				}
+				tokens.Record(ctx, int64(usage.In), attrs("input"))
+				tokens.Record(ctx, int64(usage.Out), attrs("output"))
+			}
+			tracing.End(span, err)
+		}()
+		for c, e := range p.Stream(ctx, req) {
+			if e != nil {
+				err = e
+			} else {
+				chunks++
+				if c.Usage != nil {
+					usage = c.Usage
+				}
+				if c.Stop != "" {
+					stop = c.Stop
+				}
+			}
+			if !yield(c, e) {
+				return
+			}
+		}
+	}
 }

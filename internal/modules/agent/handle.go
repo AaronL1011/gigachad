@@ -34,6 +34,7 @@ type reader interface {
 	GetThread(ctx context.Context, arg store.GetThreadParams) (store.AgentThread, error)
 	ListCalls(ctx context.Context, arg store.ListCallsParams) ([]store.AgentCall, error)
 	GetKey(ctx context.Context, arg store.GetKeyParams) (store.AgentKey, error)
+	GetRoutine(ctx context.Context, arg store.GetRoutineParams) (store.AgentRoutine, error)
 }
 
 type handlers struct {
@@ -88,7 +89,7 @@ func (h *handlers) ask(ctx context.Context, c *catalog.Cmd, a Ask) error {
 	}
 	c.Expect(a.ThreadID, uint64(th.Version))
 	switch {
-	case th.Kind != KindChat:
+	case th.Kind == KindConnection:
 		return catalog.Invalid("thread_id", "agents connected with a key can't be asked from here")
 	case th.Status == StatusRunning:
 		return catalog.Conflict("The assistant is still working. Wait for it, or stop it.")
@@ -245,6 +246,70 @@ func (h *handlers) propose(ctx context.Context, c *catalog.Cmd, a Propose) error
 		c.Expect(a.ThreadID, uint64(th.Version))
 	}
 	c.Emit(a.ThreadID, a.Proposal)
+	return nil
+}
+
+// routine returns the caller's routine, or nil (someone else's doesn't exist either).
+func (h *handlers) routine(ctx context.Context, c *catalog.Cmd, routine id.ID) (*store.AgentRoutine, error) {
+	rt, err := h.q.GetRoutine(ctx, store.GetRoutineParams{Tenant: c.Tenant, ID: routine})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case rt.Actor != c.Actor:
+		return nil, nil // and a new one can't take its ID: ExpectNew refuses
+	}
+	return &rt, nil
+}
+
+func (h *handlers) setRoutine(ctx context.Context, c *catalog.Cmd, a SetRoutine) error {
+	rt, err := h.routine(ctx, c, a.RoutineID)
+	if err != nil {
+		return err
+	}
+	if rt == nil {
+		c.ExpectNew(a.RoutineID)
+	} else {
+		c.Expect(a.RoutineID, uint64(rt.Version))
+	}
+	zone := a.Zone
+	if zone == "UTC" {
+		zone = ""
+	}
+	c.Emit(a.RoutineID, RoutineSet{
+		Name: strings.TrimSpace(a.Name), Instructions: strings.TrimSpace(a.Instructions),
+		Schedule: strings.Join(strings.Fields(a.Schedule), " "), Zone: zone,
+	})
+	return nil
+}
+
+func (h *handlers) removeRoutine(ctx context.Context, c *catalog.Cmd, a RemoveRoutine) error {
+	rt, err := h.routine(ctx, c, a.RoutineID)
+	if err != nil || rt == nil {
+		return err // nil: already gone (or never theirs)
+	}
+	c.Expect(a.RoutineID, uint64(rt.Version))
+	c.Emit(a.RoutineID, RoutineRemoved{})
+	return nil
+}
+
+// runRoutine starts a run: a conversation that begins with the routine's
+// instructions, and proposes whatever it would change.
+func (h *handlers) runRoutine(ctx context.Context, c *catalog.Cmd, a RunRoutine) error {
+	rt, err := h.routine(ctx, c, a.RoutineID)
+	if err == nil && rt == nil {
+		err = catalog.NotFound("no such routine")
+	}
+	if err != nil {
+		return err
+	}
+	if _, ok := h.models.Lookup(""); !ok {
+		return catalog.Conflict("No model is connected yet. See Assistant → Connections.")
+	}
+	c.ExpectNew(a.ThreadID)
+	c.Emit(a.ThreadID, ThreadStarted{Title: rt.Name, Kind: KindRoutine, Routine: rt.ID})
+	c.Emit(a.ThreadID, Asked{Text: rt.Instructions})
 	return nil
 }
 

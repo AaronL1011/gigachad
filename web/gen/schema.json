@@ -85,6 +85,28 @@
         "viewer"
       ]
     },
+    "agent.remove_routine.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Delete a routine",
+      "properties": {
+        "routine_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "routine_id"
+      ],
+      "title": "agent.remove_routine.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
     "agent.retry.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -129,6 +151,76 @@
         "viewer"
       ]
     },
+    "agent.run_routine.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Run a routine now",
+      "properties": {
+        "routine_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "thread_id": {
+          "description": "Client-chosen UUIDv7 for the run's conversation",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "routine_id",
+        "thread_id"
+      ],
+      "title": "agent.run_routine.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
+    "agent.set_routine.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Create or change a routine",
+      "properties": {
+        "instructions": {
+          "description": "What the assistant should do each time (1–4000 characters)",
+          "type": "string"
+        },
+        "name": {
+          "description": "What it's called (1–60 characters)",
+          "type": "string"
+        },
+        "routine_id": {
+          "description": "Client-chosen UUIDv7; a new ID creates a routine",
+          "format": "uuid",
+          "type": "string"
+        },
+        "schedule": {
+          "description": "When, as cron: minute hour day month weekday (e.g. 0 9 * * 1-5), or @hourly, @daily, @weekly",
+          "type": "string"
+        },
+        "zone": {
+          "description": "The IANA time zone the schedule is read in (default UTC)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instructions",
+        "name",
+        "routine_id",
+        "schedule"
+      ],
+      "title": "agent.set_routine.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member",
+        "viewer"
+      ]
+    },
     "agent.stop.v1": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -149,6 +241,62 @@
         "admin",
         "member",
         "viewer"
+      ]
+    },
+    "notes.attach.v1": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Attach a file to a note",
+      "properties": {
+        "file": {
+          "additionalProperties": false,
+          "description": "An image, PDF or text file, up to 10 MB",
+          "properties": {
+            "hash": {
+              "description": "The file's SHA-256, as hex",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its file name",
+              "type": "string"
+            },
+            "size": {
+              "description": "Its size in bytes",
+              "type": "integer"
+            },
+            "type": {
+              "description": "Its media type, as detected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hash",
+            "name"
+          ],
+          "type": "object",
+          "x-accept": [
+            "image/*",
+            "application/pdf",
+            "text/*"
+          ],
+          "x-max-bytes": 10485760
+        },
+        "note_id": {
+          "description": "Which note: its ID, from finding it",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "note_id"
+      ],
+      "title": "notes.attach.v1",
+      "type": "object",
+      "x-roles": [
+        "owner",
+        "admin",
+        "member"
       ]
     },
     "notes.clear_done.v1": {
@@ -594,6 +742,37 @@
       "title": "agent.replied.v1",
       "type": "object"
     },
+    "agent.routine_removed.v1": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "title": "agent.routine_removed.v1",
+      "type": "object"
+    },
+    "agent.routine_set.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "instructions": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "zone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "instructions",
+        "name",
+        "schedule"
+      ],
+      "title": "agent.routine_set.v1",
+      "type": "object"
+    },
     "agent.run_ended.v1": {
       "additionalProperties": false,
       "properties": {
@@ -631,6 +810,10 @@
           "type": "string"
         },
         "kind": {
+          "type": "string"
+        },
+        "routine": {
+          "format": "uuid",
           "type": "string"
         },
         "title": {
@@ -782,6 +965,47 @@
         "user_id"
       ],
       "title": "auth.user_renamed.v1",
+      "type": "object"
+    },
+    "notes.attached.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "additionalProperties": false,
+          "properties": {
+            "hash": {
+              "description": "The file's SHA-256, as hex",
+              "type": "string"
+            },
+            "name": {
+              "description": "Its file name",
+              "type": "string"
+            },
+            "size": {
+              "description": "Its size in bytes",
+              "type": "integer"
+            },
+            "type": {
+              "description": "Its media type, as detected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hash",
+            "name"
+          ],
+          "type": "object"
+        },
+        "note_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "note_id"
+      ],
+      "title": "notes.attached.v1",
       "type": "object"
     },
     "notes.created.v1": {

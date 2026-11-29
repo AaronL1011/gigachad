@@ -141,6 +141,47 @@ by token to their owner's tabs only (a private channel, `Hub.Push`), and can be 
 retried and audited. Views render inside the conversation with current data. `make eval`
 scores a real model on scenario cases (`agenteval`, beside each module in `eval_test.go`).
 
+**Routines** (`/assistant/routines`) are the assistant on a schedule: what to do, and when
+(cron, in a time zone). Each run is a new conversation, as its owner. Nobody is watching,
+so a routine proposes every change, even ones the assistant may otherwise just make, and
+the person decides when they look. "Run now" starts one by hand.
+
+## Background work, files, languages and traces
+
+**Jobs** (`k.Jobs`) run work now, later or on a schedule, once per cluster, with retries
+and dead letters. There's no leader or poller: it's a JetStream work queue whose own
+message schedules fire the delayed and repeating ones.
+
+```go
+jobs.Define(k.Jobs, "notes.remind.v1", h.remind, jobs.Retries(3))       // a Remind struct is the payload
+k.Jobs.Enqueue(ctx, Remind{NoteID: n}, jobs.In(24*time.Hour), jobs.Tenant(t))
+jobs.Repeat(k.Jobs, "nightly", jobs.Cron("0 3 * * *"), Cleanup{})       // declared in code
+k.Jobs.Schedule(ctx, "digest:"+user, jobs.Cron("0 9 * * 1-5").In(tz), Digest{User: user})
+```
+
+**Uploads.** A file is an action field. htmx posts the form as multipart, each part is
+streamed into the store once the action is authorized, and the handler gets a `blob.File`
+(hash, name, sniffed type, size). Files are content-addressed per workspace and served to
+its members only, at `/files/{hash}/{name}`:
+
+```go
+type AttachFile struct {
+    NoteID id.ID     `json:"note_id"`
+    File   blob.File `json:"file" accept:"image/*,application/pdf" max:"10MB"`
+}
+```
+
+**Languages.** Strings live beside the code that shows them, in `messages/<locale>.json`
+(`en` is the source; plurals are objects of forms). `make gen` turns them into typed methods:
+`@msg.HistoryCount(n)` in templ, `i18n.T(ctx, msg.Delete())` for an attribute, and
+`t("status.live")` in TS (from `web/messages`). Add a language by adding `de.json` files; the
+build checks them against English. The footer gets a picker, the page its `lang` and `dir`,
+and live updates are rendered in each tab's language.
+
+**Traces.** Set `OTEL_EXPORTER_OTLP_ENDPOINT` and one trace follows a click through the
+action, the event, the projection and every tab it streams to, plus jobs and model calls.
+In development, `/_dev/traces` draws recent traces as a waterfall.
+
 ## UI kit
 
 Server-rendered markup plus a few vanilla custom elements, all CSP-strict (no inline
@@ -188,7 +229,7 @@ CSS (`data-write` controls are hidden from viewers).
 | Command        | What it does |
 |----------------|--------------|
 | `make dev`     | Live reload: Go/templ changes restart the server, CSS hot-swaps, JS reloads |
-| `make gen`     | Generate code: templ, sqlc, catalog → TS types + JSON Schema |
+| `make gen`     | Generate code: messages, templ, sqlc, catalog → TS types + JSON Schema |
 | `make check`   | gofmt, templ fmt, go vet, golangci-lint, tsc (TS 7), Biome, govulncheck |
 | `make test`    | Tests with the race detector |
 | `make e2e`     | Browser tests (`e2e/`, go-rod + local Chrome); `E2E_HEADFUL=1` to watch, `E2E_SHOTS=dir` for screenshots |
@@ -226,9 +267,11 @@ e2e/               browser tests: e2e.Start, Member/SignIn/Join/Visitor pages, O
 internal/platform  kernel, config, httpx, assets, devreload
                    catalog, action, eventlog, bus, db, projection, reactor, stream, codegen,
                    id, identity, limit, mail, presence, rank, hlc
+                   jobs, worker, tracing, blob (+ s3), i18n
                    llm (provider interface, endpoints, router; openai, anthropic, fake, connect)
                    kerneltest (end-to-end harness for module tests)
-internal/modules   batteries: auth, email, ratelimit, tenancy, agent (one folder each, removable)
+internal/modules   batteries: telemetry, auth, email, ratelimit, tenancy, uploads, agent
+                   (one folder each, removable)
 internal/ui        page shell and shared templ components
 internal/app       app.go (the module list) and feature modules (one folder each)
 web/               styles (layered vanilla CSS), components (TS custom elements: toasts, palette,
@@ -247,7 +290,10 @@ Batteries: `APP_NAME`, `APP_SESSION_TTL` (auth); `APP_SMTP_URL`, `APP_MAIL_FROM`
 without SMTP, dev and test capture mail at `/_dev/mail`); `APP_RATELIMIT`,
 `APP_RATELIMIT_POST`, `APP_CLIENT_IP_HEADER` (ratelimit); `APP_LLM_*` (models, see
 Agents), `APP_AGENT_NAME`, `APP_AGENT_INSTRUCTIONS`, `APP_AGENT_MAX_STEPS`,
-`APP_AGENT_TIMEOUT` (agent). Passkeys need a domain
+`APP_AGENT_TIMEOUT` (agent); `APP_BLOB_URL` (`nats`, `file:///path` or
+`s3://bucket/prefix?endpoint=…&region=…`), `APP_BLOB_KEY_ID`, `APP_BLOB_SECRET`,
+`APP_UPLOAD_MAX` (uploads); `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME` and the other
+standard `OTEL_*` settings, `http/json` only (telemetry). Passkeys need a domain
 (`localhost` works); on a bare IP only magic links are offered.
 
 ## License

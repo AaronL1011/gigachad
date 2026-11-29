@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/aaronl1011/bootstrap-template/internal/modules/tenancy/store"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/ui"
@@ -182,7 +183,7 @@ templ invitePage(inv store.GetInviteRow, email, problem string) {
 templ switcher(t *tenancy) {
 	if p, _ := identity.From(ctx); p.Authenticated() {
 		<a class="btn ghost" href={ templ.SafeURL(SettingsPath) } data-tenant={ p.Tenant }>{ t.tenantName(ctx, p.Tenant) }</a>
-		<a class="btn ghost" href={ templ.SafeURL(WorkspacesPath) } aria-label="Switch workspace">⇄</a>
+		<a class="btn ghost" href={ templ.SafeURL(WorkspacesPath) } aria-label={ i18n.T(ctx, msg.SwitchWorkspace()) }>⇄</a>
 	}
 }
 

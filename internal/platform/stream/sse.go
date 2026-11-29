@@ -7,7 +7,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Path is the SSE endpoint.
@@ -38,7 +41,7 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 			return
 		}
 		q := r.URL.Query()
-		s := sub{tenant: who.Tenant, actor: who.Actor, channels: parseChannels(q["ch"]), private: h.private, json: q.Get("json") == "1"}
+		s := sub{tenant: who.Tenant, actor: who.Actor, locale: i18n.From(r.Context()).String(), channels: parseChannels(q["ch"]), private: h.private, json: q.Get("json") == "1"}
 		if len(s.channels) == 0 {
 			http.Error(w, "no channels (?ch=…)", http.StatusBadRequest)
 			return
@@ -84,7 +87,7 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 			return
 		}
 
-		c, untrack := h.track(who, s.channels)
+		c, untrack := h.track(who, s.channels, s.locale)
 		defer untrack()
 		if h.OnOpen != nil {
 			h.OnOpen(r.Context(), who)
@@ -93,6 +96,7 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 		defer reval.Stop()
 
 		sent := cursor // the last id the client has seen
+		var traced []*frame
 		tick := time.NewTicker(Heartbeat)
 		defer tick.Stop()
 		for {
@@ -141,8 +145,12 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 				continue
 			}
 
+			began := time.Now()
+			traced = traced[:0]
 			for _, f := range frames {
-				s.encode(&buf, f)
+				if s.encode(&buf, f) && f.trace != "" && tracing.Enabled() {
+					traced = append(traced, f)
+				}
 				sent = f.seq
 				if buf.Len() > 64<<10 {
 					if flush() != nil {
@@ -153,6 +161,12 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 			cursor = next
 			if flush() != nil {
 				return
+			}
+			for _, f := range traced {
+				_, span := tracing.Start(tracing.Parent(ctx, f.trace), "sse send", trace.WithTimestamp(began),
+					trace.WithSpanKind(trace.SpanKindProducer),
+					trace.WithAttributes(tracing.String("actor", who.Actor), tracing.Int64("event.seq", int64(f.seq))))
+				span.End()
 			}
 
 			select {

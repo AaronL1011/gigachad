@@ -21,10 +21,27 @@ func project(p *projection.Projector) {
 		return q.TouchThread(ctx, store.TouchThreadParams{Version: int64(m.Seq), UpdatedAt: ts(m.Time), Tenant: m.Tenant, ID: m.Aggregate})
 	}
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[ThreadStarted]) error {
-		return store.New(tx).InsertThread(ctx, store.InsertThreadParams{
+		q := store.New(tx)
+		if !e.Data.Routine.IsZero() {
+			if err := q.RoutineRan(ctx, store.RoutineRanParams{
+				LastThread: e.Aggregate, LastRun: ts(e.Time), Tenant: e.Tenant, ID: e.Data.Routine,
+			}); err != nil {
+				return err
+			}
+		}
+		return q.InsertThread(ctx, store.InsertThreadParams{
 			Tenant: e.Tenant, ID: e.Aggregate, Actor: e.Actor, Kind: e.Data.Kind, Title: e.Data.Title,
-			Endpoint: e.Data.Endpoint, Version: int64(e.Seq), CreatedAt: ts(e.Time), UpdatedAt: ts(e.Time),
+			Endpoint: e.Data.Endpoint, Routine: e.Data.Routine, Version: int64(e.Seq), CreatedAt: ts(e.Time), UpdatedAt: ts(e.Time),
 		})
+	})
+	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[RoutineSet]) error {
+		return store.New(tx).UpsertRoutine(ctx, store.UpsertRoutineParams{
+			Tenant: e.Tenant, ID: e.Aggregate, Actor: e.Actor, Name: e.Data.Name, Instructions: e.Data.Instructions,
+			Schedule: e.Data.Schedule, Zone: e.Data.Zone, Version: int64(e.Seq), CreatedAt: ts(e.Time),
+		})
+	})
+	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[RoutineRemoved]) error {
+		return store.New(tx).DeleteRoutine(ctx, store.DeleteRoutineParams{Tenant: e.Tenant, ID: e.Aggregate})
 	})
 	projection.On(p, func(ctx context.Context, tx *sql.Tx, e catalog.Event[Asked]) error {
 		return on(ctx, tx, e.Meta, func(q *store.Queries) error {

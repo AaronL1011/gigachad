@@ -1,4 +1,5 @@
 import { BaseElement, define } from "../lib/element.ts";
+import { t } from "../lib/i18n.ts";
 
 /**
  * Passkey ceremonies for the auth battery. Both elements enhance server-rendered
@@ -64,11 +65,7 @@ abstract class PasskeyElement extends BaseElement {
   protected fail(e: unknown): void {
     const name = e instanceof DOMException ? e.name : "";
     if (name === "AbortError") return;
-    this.say(
-      name === "NotAllowedError"
-        ? "Cancelled, or no passkey for this site."
-        : String((e as Error).message ?? e),
-    );
+    this.say(name === "NotAllowedError" ? t("passkey.cancelled") : String((e as Error).message ?? e));
   }
 
   protected say(msg: string): void {

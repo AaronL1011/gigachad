@@ -1,4 +1,5 @@
 import { BaseElement, define } from "../lib/element.ts";
+import { t } from "../lib/i18n.ts";
 
 /**
  * <toast-stack> shows short messages (ui.Toasts renders it in every page).
@@ -30,7 +31,7 @@ export function toast(text: string, kind: ToastKind = "info"): void {
   close.type = "button";
   close.className = "toast-close";
   close.dataset.dismiss = "";
-  close.setAttribute("aria-label", "Dismiss");
+  close.setAttribute("aria-label", t("toast.dismiss"));
   close.textContent = "✕";
   el.append(body, close);
   document.querySelector("toast-stack")?.append(el);

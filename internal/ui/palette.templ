@@ -11,10 +11,10 @@ package ui
 templ CommandPalette() {
 	<command-palette data-search?={ EnvFrom(ctx).Search }>
 		<button type="button" class="btn ghost palette-open" hidden aria-keyshortcuts="Meta+K Control+K">
-			<span>Search</span>
+			<span>@msg.Search()</span>
 			<kbd data-mod>K</kbd>
 		</button>
-		<dialog class="dialog palette" aria-label="Command palette" closedby="any">
+		<dialog class="dialog palette" aria-label={ t(ctx, msg.PaletteLabel()) } closedby="any">
 			<input
 				class="input palette-input"
 				type="text"
@@ -22,17 +22,17 @@ templ CommandPalette() {
 				aria-expanded="true"
 				aria-controls="palette-list"
 				aria-autocomplete="list"
-				aria-label="Search commands"
-				placeholder="Search or jump to…"
+				aria-label={ t(ctx, msg.PaletteInput()) }
+				placeholder={ t(ctx, msg.PalettePlaceholder()) }
 				autocomplete="off"
 				spellcheck="false"
 			/>
-			<ul id="palette-list" class="palette-list" role="listbox" aria-label="Commands">
+			<ul id="palette-list" class="palette-list" role="listbox" aria-label={ t(ctx, msg.PaletteList()) }>
 				for _, c := range visibleCommands(ctx) {
 					@commandOption(c, false)
 				}
 			</ul>
-			<p class="palette-empty muted">No matches.</p>
+			<p class="palette-empty muted">@msg.PaletteEmpty()</p>
 		</dialog>
 	</command-palette>
 }

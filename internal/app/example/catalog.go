@@ -1,6 +1,7 @@
 package example
 
 import (
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 )
@@ -81,6 +82,23 @@ func (a MoveNote) Validate() error {
 	return c.Err()
 }
 
+// AttachFile attaches a file to a note, replacing any it had. From a form, the
+// file is the multipart part named "file"; as JSON, it names a file already
+// uploaded (POST /files). The accept and max tags are checked as it's stored.
+type AttachFile struct {
+	NoteID id.ID     `json:"note_id" doc:"Which note: its ID, from finding it"`
+	File   blob.File `json:"file" accept:"image/*,application/pdf,text/*" max:"10MB" doc:"An image, PDF or text file, up to 10 MB"`
+}
+
+func (a AttachFile) Validate() error {
+	var c catalog.Check
+	c.ID("note_id", a.NoteID)
+	if a.File.IsZero() {
+		c.Add("file", "choose a file")
+	}
+	return c.Err()
+}
+
 // ---- Queries (reads, for agents) ----
 
 // FindNotes lists notes, optionally only those whose title contains Text, or
@@ -122,6 +140,12 @@ type NoteDeleted struct {
 	NoteID id.ID `json:"note_id"`
 }
 
+// NoteAttached names the note's file (the bytes are in the file store).
+type NoteAttached struct {
+	NoteID id.ID     `json:"note_id"`
+	File   blob.File `json:"file"`
+}
+
 type NoteMoved struct {
 	NoteID id.ID  `json:"note_id"`
 	Rank   string `json:"rank"`
@@ -144,9 +168,12 @@ func register(c *catalog.Catalog, h *handlers, q *queries) {
 	catalog.DefineAction(c, "notes.delete.v1", h.delete, catalog.Doc("Delete a note"),
 		catalog.Offline(catalog.Delete("notes", "note_id")), confirm)
 	catalog.DefineAction(c, "notes.clear_done.v1", h.clearDone, catalog.Doc("Delete all done notes"),
-		catalog.Success("Cleared done notes"), confirm)
+		catalog.Success(msg.Cleared().Key), confirm)
 	catalog.DefineAction(c, "notes.move.v1", h.move, catalog.Doc("Move a note to just after another one, or to the top"),
 		catalog.Offline(catalog.Move("notes", "note_id", "after")), direct)
+	// Agents can't attach: they have no file to give (the default, catalog.Never).
+	catalog.DefineAction(c, "notes.attach.v1", h.attach, catalog.Doc("Attach a file to a note"),
+		catalog.Success(msg.Attached().Key))
 
 	catalog.DefineQuery(c, "notes.find.v1", q.find, catalog.Doc("Find notes, with their IDs"), direct)
 	catalog.DefineQuery(c, "notes.show.v1", q.show, catalog.Doc("Show notes"), direct)
@@ -156,4 +183,5 @@ func register(c *catalog.Catalog, h *handlers, q *queries) {
 	catalog.DefineEvent[NoteDoneSet](c, "notes.done_set.v1")
 	catalog.DefineEvent[NoteDeleted](c, "notes.deleted.v1")
 	catalog.DefineEvent[NoteMoved](c, "notes.moved.v1")
+	catalog.DefineEvent[NoteAttached](c, "notes.attached.v1")
 }

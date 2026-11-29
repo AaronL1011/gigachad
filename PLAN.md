@@ -224,7 +224,11 @@ HLC and rank logic live on the server only: clients send an age and a neighbour,
   (read or read-write, hashed, revocable). `confirm` tools become proposals in the key's own thread.
 - **Evals:** `make eval` runs `agenteval` cases (beside each module, `eval_test.go`, build tag `eval`) against
   the configured model and reports steps, tokens and time. Deterministic tests use `fake.Script`.
-- **Scheduled agents** (proposal-only, on cron) wait for the jobs battery (M6).
+- **Routines** are scheduled agents: instructions and a cron schedule (with a time zone), private to the person
+  who set them. Each firing is a job that starts an ordinary conversation of kind `routine`, as its owner with
+  their role at that moment. A routine runs with nobody watching, so it *proposes every change*, whatever the
+  tool's autonomy, and reads freely; the person decides in the run's conversation. "Run now" starts the same
+  run by hand. The schedule is a JetStream message schedule kept in step by a reactor.
 
 ### 3.6 Identity and tenancy (generic)
 
@@ -246,25 +250,27 @@ HLC and rank logic live on the server only: clients send an age and a neighbour,
 // internal/app/app.go (cmd/app runs kernel.Main(app.Modules()...))
 func Modules() []kernel.Module {
     return []kernel.Module{
-        email.Module(), ratelimit.Module(), auth.Module(), tenancy.Module(), agent.Module(),
-        // later: telemetry, jobs, uploads, i18n
+        telemetry.Module(), email.Module(), ratelimit.Module(), auth.Module(), tenancy.Module(),
+        uploads.Module(), agent.Module(),
         home.Module(), example.Module(),
     }
 }
 ```
 
 A module is `kernel.ModuleFunc{ID, Fn}`. Batteries fill kernel *ports* (`Identify`, `Scope`, `Roles`, `Users`,
-`Mailer`, `Limiter`, `SignInPath`, `NoTenantPath`; `Models` is filled from config) and add header items, routes, catalog entries and reactors.
+`Mailer`, `Limiter`, `Files`, `SignInPath`, `NoTenantPath`; `Models` is filled from config) and add header items, routes, catalog entries, reactors and jobs.
+Jobs and i18n turned out to be mechanisms every module uses, so they live in the platform (`k.Jobs`,
+`internal/platform/i18n`) rather than as batteries. An app with only `en.json` files pays nothing for i18n.
 
 | Module     | Contents |
 |------------|----------|
 | auth       | Passkeys (register/login), magic-link fallback, sessions in NATS KV, `__Host-` cookies, CrossOriginProtection |
 | email      | `Mailer` interface; SMTP adapter; **dev mailbox** (captured mail viewable at `/_dev/mail`); templ emails |
-| jobs       | Typed `jobs.Register[T]`, a JetStream work queue, retries with backoff, dead-letter, cron via a leader lock in KV |
-| uploads    | Streaming multipart into a `Blob` interface (local FS by default, S3-compatible adapter); size/type limits; content-addressed |
-| i18n       | `messages/*.json` turned into typed keys (Go + TS); Accept-Language negotiation; plurals via x/text |
+| jobs (platform) | Typed `jobs.Define[T]`, a JetStream work queue, retries with backoff, dead letters, delays and cron via JetStream message schedules |
+| uploads    | A file is an action field (`blob.File`, `accept`/`max` tags); multipart streamed into a content-addressed, per-tenant store (NATS object store by default, a directory, or S3) |
+| i18n (platform) | `messages/<locale>.json` per package, turned into typed keys (Go and TS); cookie, then Accept-Language; plurals via x/text; streams rendered per locale |
 | ratelimit  | Token bucket per IP/user/action; local by default, NATS-KV-backed in cluster mode |
-| telemetry  | OTel traces/metrics; OTLP exporter when configured; one trace spans **click → action → event → SSE** |
+| telemetry  | OTel traces and metrics; OTLP/HTTP (JSON) export when configured; one trace spans **click → action → event → SSE**; a waterfall at `/_dev/traces` |
 | tenancy    | §3.6 |
 | agent      | §3.5 |
 
@@ -287,8 +293,8 @@ bootstrap-template/
 │   ├── platform/                # the kernel: small, stable, boring
 │   │   ├── kernel/ httpx/ assets/ config/ devreload/
 │   │   ├── catalog/ bus/ db/ projection/ stream/ action/ id/ codegen/ hlc/ rank/
-│   │   ├── llm/ (openai/ anthropic/ fake/ connect/)
-│   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry tenancy agent
+│   │   ├── llm/ (openai/ anthropic/ fake/ connect/) jobs/ worker/ tracing/ blob/ (s3/) i18n/
+│   ├── modules/                 # batteries: auth email uploads ratelimit telemetry tenancy agent
 │   ├── app/                     # app.go (the module list: the composition root) + feature modules
 │   │   ├── home/
 │   │   └── example/             # deletable reference module: catalog.go handle.go project.go stream.go
@@ -314,7 +320,7 @@ Assets come from `embed.FS` with content-hashed URLs computed at startup, served
 | Target          | Does |
 |-----------------|------|
 | `make dev`      | `templ generate --watch` with proxy reload, in-process esbuild watch, auto-restart; dev mailbox and dev LLM (`fake`) by default |
-| `make gen`      | templ + catalog codegen (`bin/app gen` → TS types, JSON Schema) |
+| `make gen`      | messages (`msggen` → typed Go and TS keys), templ, sqlc, catalog codegen (`bin/app gen` → TS types, JSON Schema) |
 | `make new`      | scaffold a module: `make new name=billing [item=invoice]`, then gen + its tests |
 | `make check`    | gofmt/templ fmt check, golangci-lint, `tsc --noEmit` (TS 7), Biome, govulncheck, **budgets** |
 | `make test`     | `go test -race ./...` |
@@ -353,7 +359,7 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | M3 ✅ | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
 | M4 ✅ | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
 | M5 ✅ | **Agent runtime:** llm interface, OpenAI-compatible and Anthropic adapters, BYO endpoints, catalog→tools, queries and views, autonomy policies, proposals, durable runs, token streaming, MCP for connected agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
-| M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces, scheduled (proposal-only) agents | A trace waterfall from click to SSE |
+| M6 ✅ | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces, scheduled (proposal-only) agents | A trace waterfall from click to SSE |
 | M7 | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
 | M8 | **Docs and generation:** README, ARCHITECTURE, guides, ADRs, `gonew` flow | `gonew` produces a fresh app that passes `make ci` |
 
@@ -395,6 +401,11 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D27 | Connected agents come in through MCP (Streamable HTTP, one JSON response per request, no session), with per-user keys (hashed, read or read-write). Their `confirm` calls are proposals in a per-key thread, decided in the same UI as the assistant's. |
 | D28 | Models are configuration: `APP_LLM_*` endpoints with presets, several at once, connected in `kernel.New` and checked at boot. Another API is one `connect.Register` call. There's no default hosted provider; dev gets a stand-in. |
 | D29 | An agent is always someone's: `Principal.Agent` names it, events record it (`Ev-Agent`), and its role is the person's, re-resolved through `k.Roles` at every step or request, so removal or demotion applies at once. |
+| D30 | Jobs are JetStream: a work-queue stream shared by every node, whose own message schedules fire delayed and repeating jobs. No leader election, no polling. Schedules declared in code (`jobs.Repeat`) are reconciled at start; runtime ones (`Schedule`) are keyed per use. |
+| D31 | Telemetry exports OTLP/HTTP with JSON, by our own small exporters: the official OTLP exporters (gRPC/protobuf) cost about 11 MB of binary. Trace context travels in events (`Ev-Trace`) and job headers, so one trace runs click → action → event → projection → SSE. Hot-path spans are skipped unless tracing is on. |
+| D32 | Uploads are content-addressed per tenant (`tenant/sha256`), so isolation is by key. A file is an ordinary action field (`blob.File`) with limits in `accept`/`max` tags, checked at boot; multipart parts are stored only after the action is authorized, and a file named in JSON is re-checked against the store. |
+| D33 | Messages live beside the code that shows them (`messages/<locale>.json`, `en` the source) and are generated into typed Go methods and TS keys; the generated init registers them, so deleting a package deletes its messages. Stream partials are rendered once per locale in use, lazily for a replay. Language names are a message, not `x/text/language/display` (2.5 MB). |
+| D34 | Scheduled agents are routines: a job starts an ordinary conversation (kind `routine`) as the owner, and every change in it is proposed whatever the tool's autonomy. No second runtime; D3's "proposal-only suggestions" are proposals like any other. |
 
 ## 10. Implementation notes
 
@@ -544,4 +555,34 @@ Anything it needs that turns out to be generic is pushed back upstream.
   Inspector CLI (initialize, `tools/list`, `tools/call` with structured content).
 - **Evals measured locally** with llama.cpp's `llama-server` and the OpenAI adapter: Qwen3 4B (Q4_K_M) passes the
   three example cases (2–3 steps, 10–24 s each on a laptop); Qwen3 0.6B adds notes but doesn't look up IDs.
+
+### From M6
+
+- **Workers.** Reactors and jobs share `internal/platform/worker`: a heartbeat (`InProgress` every 20 s against a
+  1 m ack wait), a per-run timeout, panic recovery and the backoff ladder (1 s, 5 s, 30 s, 2 m, 10 m, 30 m, then hourly).
+- **Jobs.** `Enqueue` with `In`/`At` publishes a one-shot schedule; `Key` derives the job ID (`id.Derive`): enqueued now, a
+  repeat within two minutes is dropped (JetStream's duplicate window); delayed, a later one replaces it. A job that runs out of retries is copied to
+  `JOBS_DEAD` with its error; `Dead` lists them and `Retry` re-enqueues one. Jobs wait for this node's projections
+  to reach the log head before running (`Queue.Ready`), so they read current state. `jobs/cron.go` is
+  nats-server's own cron parser, so `Spec.Next` agrees with when the server fires.
+- **Tracing.** `httpx.WithTracing` starts the request span (W3C `traceparent` in); the dispatcher adds action,
+  handle, append and query spans; events carry the trace; the projector, reactors and stream hub continue it;
+  each SSE frame is an `sse send` span. Jobs from a schedule are linked to the trace that set it, not parented.
+  Logs carry `trace_id`/`span_id`. `OTEL_EXPORTER_OTLP_*` settings are read; only `http/json` is accepted.
+- **Uploads.** `blob.Files.Save` spools to a temp file while hashing, sniffs the type from the first 512 bytes
+  (the client's claim is ignored), and skips the write if the key exists. Files are served at
+  `/files/{hash}/{name}` to the tenant's members only (404 otherwise), immutable and private, with `nosniff` and
+  a `sandbox` CSP; Range works with the directory store. S3 is a hand-written SigV4 client (no SDK), path-style
+  with an endpoint, virtual-hosted on AWS. Offline doesn't queue multipart forms.
+- **i18n.** `cmd/msggen` checks every locale against `en.json` (keys, placeholders, plural forms) and fails the
+  build on a mistake; a missing translation falls back to English and is reported. `Msg` is a templ component
+  (escaped text) and `i18n.T` gives a string for attributes. The browser's strings come from `web/messages`,
+  sent per page as a JSON script (`#messages`, CSP-safe) and read by `web/lib/i18n.ts`, plurals via
+  `Intl.PluralRules`. The locale is the `lang` cookie (`POST /locale`, the footer picker) or Accept-Language;
+  `<html lang dir>` follows it. `catalog.Success` takes a message key or text. Batteries' own pages (auth,
+  tenancy, agent, telemetry) are English, apart from the header; they move to `messages/` the same way.
+- **Routines.** The job's run is idempotent per firing (derived request and thread IDs). A routine whose owner
+  left the workspace is skipped; one with no model connected waits for the next firing (`jobs.Permanent`).
+  Cron only (no `@every`, no seconds), so a routine can't loop tightly. Time zones need the server's tz database;
+  `import _ "time/tzdata"` embeds one (about 450 KB).
 

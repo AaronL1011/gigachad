@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 )
@@ -71,6 +72,7 @@ type field struct {
 	optional bool
 	doc      string
 	typ      reflect.Type
+	tag      reflect.StructTag
 }
 
 func fields(t reflect.Type) []field {
@@ -97,6 +99,7 @@ func fields(t reflect.Type) []field {
 			optional: strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero") || f.Type.Kind() == reflect.Pointer,
 			doc:      f.Tag.Get("doc"),
 			typ:      f.Type,
+			tag:      f.Tag,
 		})
 	}
 	return out
@@ -480,6 +483,9 @@ func schemaOf(t reflect.Type, where string) (map[string]any, error) {
 			if f.doc != "" {
 				s["description"] = f.doc
 			}
+			if err := fileLimits(s, f); err != nil {
+				return nil, fmt.Errorf("%s.%s: %w", where, f.name, err)
+			}
 			props[f.name] = s
 			if !f.optional {
 				required = append(required, f.name)
@@ -506,3 +512,24 @@ func public(c *catalog.Catalog) []*catalog.ActionDef {
 	}
 	return out
 }
+
+// fileLimits notes a file field's accept and max tags (blob.ParseLimits) as
+// x-accept (media types) and x-max-bytes, for clients that check before uploading.
+func fileLimits(s map[string]any, f field) error {
+	if f.typ != fileType && (f.typ.Kind() != reflect.Slice || f.typ.Elem() != fileType) {
+		return nil
+	}
+	l, err := blob.ParseLimits(f.tag.Get("accept"), f.tag.Get("max"))
+	if err != nil {
+		return err
+	}
+	if len(l.Accept) > 0 {
+		s["x-accept"] = l.Accept
+	}
+	if l.Max > 0 {
+		s["x-max-bytes"] = l.Max
+	}
+	return nil
+}
+
+var fileType = reflect.TypeFor[blob.File]()

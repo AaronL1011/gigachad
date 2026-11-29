@@ -107,7 +107,7 @@ func (r *runner) step(ctx context.Context, m catalog.Meta) error {
 		switch {
 		case t == nil:
 			rec.Results = append(rec.Results, unknownTool(c.ID, c.Tool))
-		case c.State == CallPending && t.Autonomy == catalog.Confirm:
+		case c.State == CallPending && (t.Autonomy == catalog.Confirm || proposeOnly(th) && !t.Query):
 			rec.Proposals = append(rec.Proposals, Proposed{CallID: c.ID, Tool: t.Name, Args: []byte(c.Args)})
 		default:
 			res := r.tb.Run(ctx, caller, t, callKey(th.ID, c.ID), []byte(c.Args))
@@ -115,11 +115,11 @@ func (r *runner) step(ctx context.Context, m catalog.Meta) error {
 			rec.Results = append(rec.Results, res)
 		}
 	}
-	if len(rec.Results)+len(rec.Proposals) > 0 || th.Kind != KindChat {
+	if len(rec.Results)+len(rec.Proposals) > 0 || th.Kind == KindConnection {
 		if s, err := stopped(); s {
 			return err
 		}
-		if th.Kind != KindChat && len(rec.Results)+len(rec.Proposals) == 0 {
+		if th.Kind == KindConnection && len(rec.Results)+len(rec.Proposals) == 0 {
 			return nil
 		}
 		return r.record(ctx, th, rec)
@@ -186,6 +186,10 @@ func (r *runner) principal(ctx context.Context, tenant, actor, agent string) (id
 	}
 	return identity.Principal{Actor: actor, Tenant: tenant, Role: role, Agent: agent}, nil
 }
+
+// proposeOnly reports a thread whose every change is proposed, Direct tools
+// included: a routine's, which runs with nobody watching.
+func proposeOnly(th store.AgentThread) bool { return th.Kind == KindRoutine }
 
 func callKey(thread id.ID, call string) id.ID {
 	return id.Derive("agent.call", thread.String()+"/"+call)

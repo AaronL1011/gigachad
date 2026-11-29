@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -262,6 +263,44 @@ func (c *Client) Post(t testing.TB, path string, form url.Values, headers ...str
 	return resp
 }
 
+// Part is a file in a multipart post.
+type Part struct {
+	Field, Name string
+	Body        []byte
+}
+
+// Upload posts a multipart form (values and files) to any path, as a browser
+// does for a form with a file input. The body is closed at test end.
+func (c *Client) Upload(t testing.TB, path string, form url.Values, files []Part, headers ...string) *http.Response {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, vs := range form {
+		for _, v := range vs {
+			_ = mw.WriteField(k, v)
+		}
+	}
+	for _, f := range files {
+		w, err := mw.CreateFormFile(f.Field, f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(f.Body)
+	}
+	_ = mw.Close()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, c.H.URL+path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
 // PostJSON posts a JSON body to any path and returns status and body.
 func (c *Client) PostJSON(t testing.TB, path string, body any) (int, []byte) {
 	t.Helper()
@@ -313,8 +352,17 @@ type Msg struct {
 
 // Stream is an open SSE connection.
 type Stream struct {
-	msgs chan Msg
-	resp *http.Response
+	msgs   chan Msg
+	resp   *http.Response
+	cancel context.CancelFunc
+}
+
+// Close disconnects the stream (it's closed at test end anyway).
+func (s *Stream) Close() {
+	s.cancel()
+	_ = s.resp.Body.Close()
+	for range s.msgs { // until the server has seen it go
+	}
 }
 
 // Stream connects to /stream. lastID sets Last-Event-ID; query adds parameters
@@ -340,7 +388,7 @@ func (c *Client) Stream(t testing.TB, lastID, query string, channels ...string) 
 		cancel()
 		t.Fatalf("stream: %d", resp.StatusCode)
 	}
-	s := &Stream{msgs: make(chan Msg, 1024), resp: resp}
+	s := &Stream{msgs: make(chan Msg, 1024), resp: resp, cancel: cancel}
 	go s.read()
 	t.Cleanup(func() { cancel(); _ = resp.Body.Close() })
 	return s

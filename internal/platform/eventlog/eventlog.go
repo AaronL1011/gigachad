@@ -27,6 +27,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 )
 
 // StreamName is the JetStream stream holding all events.
@@ -41,6 +42,7 @@ const (
 	hdrActor   = "Ev-Actor"
 	hdrClock   = "Ev-Clock"
 	hdrAgent   = "Ev-Agent"
+	hdrTrace   = "Ev-Trace" // a W3C traceparent
 )
 
 var (
@@ -117,6 +119,7 @@ func (l *Log) Append(ctx context.Context, c *catalog.Cmd) ([]catalog.Envelope, e
 	}
 	expects := c.Expectations()
 	checked := map[id.ID]bool{}
+	trace := tracing.Traceparent(ctx)
 	msgs := make([]*nats.Msg, len(pending))
 	envs := make([]catalog.Envelope, len(pending))
 	for i, p := range pending {
@@ -138,6 +141,9 @@ func (l *Log) Append(ctx context.Context, c *catalog.Cmd) ([]catalog.Envelope, e
 		if c.Agent != "" {
 			m.Header.Set(hdrAgent, c.Agent)
 		}
+		if trace != "" {
+			m.Header.Set(hdrTrace, trace)
+		}
 		if i == 0 {
 			m.Header.Set(jetstream.MsgIDHeader, c.ActionID.String())
 		}
@@ -150,7 +156,7 @@ func (l *Log) Append(ctx context.Context, c *catalog.Cmd) ([]catalog.Envelope, e
 		}
 		msgs[i] = m
 		envs[i] = catalog.Envelope{
-			Meta: catalog.Meta{ID: evID, Name: p.Name, Tenant: c.Tenant, Aggregate: p.Aggregate, Actor: c.Actor, Agent: c.Agent, Action: c.ActionID, Clock: c.Clock},
+			Meta: catalog.Meta{ID: evID, Name: p.Name, Tenant: c.Tenant, Aggregate: p.Aggregate, Actor: c.Actor, Agent: c.Agent, Action: c.ActionID, Clock: c.Clock, Trace: trace},
 			Data: data,
 		}
 	}
@@ -305,6 +311,7 @@ func parse(subject string, h nats.Header, data []byte, seq uint64, ts time.Time)
 		Meta: catalog.Meta{
 			Seq: seq, ID: evID, Name: parts[3], Tenant: parts[1], Aggregate: agg,
 			Actor: h.Get(hdrActor), Agent: h.Get(hdrAgent), Action: act, Time: ts.UTC(), Clock: h.Get(hdrClock),
+			Trace: h.Get(hdrTrace),
 		},
 		Data: json.RawMessage(data),
 	}, nil

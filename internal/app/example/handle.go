@@ -139,6 +139,19 @@ func (h *handlers) setDone(ctx context.Context, c *catalog.Cmd, a SetNoteDone) e
 	return nil
 }
 
+func (h *handlers) attach(ctx context.Context, c *catalog.Cmd, a AttachFile) error {
+	n, err := h.get(ctx, c, a.NoteID)
+	if err != nil {
+		return err
+	}
+	if attachment(n.Attachment) == a.File {
+		return nil
+	}
+	c.Expect(n.ID, uint64(n.Version))
+	c.Emit(n.ID, NoteAttached{NoteID: n.ID, File: a.File})
+	return nil
+}
+
 func (h *handlers) delete(ctx context.Context, c *catalog.Cmd, a DeleteNote) error {
 	n, err := h.get(ctx, c, a.NoteID)
 	if err != nil {

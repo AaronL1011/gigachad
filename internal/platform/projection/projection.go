@@ -27,10 +27,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/db"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 )
 
 //go:embed migrations/*.sql
@@ -255,8 +257,21 @@ func (p *Projector) applyWithRetry(ctx context.Context, batch []catalog.Envelope
 
 func (p *Projector) apply(ctx context.Context, batch []catalog.Envelope) error {
 	last := batch[len(batch)-1].Seq
+	var spans []trace.Span
+	if tracing.Enabled() {
+		defer func() {
+			for _, s := range spans {
+				s.End()
+			}
+		}()
+	}
 	err := p.db.Write(ctx, func(tx *sql.Tx) error {
 		for _, env := range batch {
+			if tracing.Enabled() && env.Trace != "" {
+				_, s := tracing.Start(tracing.Parent(ctx, env.Trace), "project "+env.Name, trace.WithSpanKind(trace.SpanKindConsumer),
+					trace.WithAttributes(tracing.Int64("event.seq", int64(env.Seq)), tracing.Int("batch", len(batch))))
+				spans = append(spans, s)
+			}
 			for _, h := range p.handlers[env.Name] {
 				if err := h(ctx, tx, env); err != nil {
 					return fmt.Errorf("%s (seq %d): %w", env.Name, env.Seq, err)

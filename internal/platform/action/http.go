@@ -17,6 +17,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 )
@@ -78,13 +79,13 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 			return
 		}
 
-		r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
-		payload, key, next, err := readPayload(r, def)
+		who, _ := identity.From(r.Context()) // a visitor is the zero principal; Authorize decides
+		r.Body = http.MaxBytesReader(w, r.Body, d.uploadLimit(def))
+		payload, key, next, err := d.readPayload(r, def, who)
 		if err != nil {
 			respondErr(w, r, kind, v, err)
 			return
 		}
-		who, _ := identity.From(r.Context()) // a visitor is the zero principal; Authorize decides
 		if s := r.Header.Get(HeaderScope); s != "" && s != who.Scope() {
 			respondErr(w, r, kind, v, &catalog.Error{
 				Code: catalog.CodeStale, Message: "This change was made in another account or workspace.",
@@ -116,21 +117,25 @@ func Handler(d *Dispatcher, v Views, log *slog.Logger) http.Handler {
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
+		success := def.Success
+		if success != "" {
+			success = i18n.T(r.Context(), i18n.Msg{Key: success}) // a message key, or the text itself
+		}
 		switch {
-		case kind == kindHTMX && def.Success != "" && v.Success != nil:
-			httpx.Render(w, r, http.StatusOK, v.Success(def.Success))
+		case kind == kindHTMX && success != "" && v.Success != nil:
+			httpx.Render(w, r, http.StatusOK, v.Success(success))
 		case kind == kindHTMX:
 			w.Header().Set("Content-Length", "0")
 			w.WriteHeader(http.StatusOK)
 		case kind == kindJSON:
 			out := map[string]any{"action_id": res.ActionID, "seq": res.Seq, "duplicate": res.Duplicate}
-			if def.Success != "" {
-				out["message"] = def.Success
+			if success != "" {
+				out["message"] = success
 			}
 			writeJSON(w, http.StatusOK, out)
 		default:
-			if def.Success != "" {
-				httpx.SetFlash(w, httpx.Flash{Kind: "success", Text: def.Success})
+			if success != "" {
+				httpx.SetFlash(w, httpx.Flash{Kind: "success", Text: success})
 			}
 			http.Redirect(w, r, next, http.StatusSeeOther)
 		}
@@ -169,14 +174,36 @@ func isJSON(r *http.Request) bool {
 	return mt == "application/json"
 }
 
-func readPayload(r *http.Request, def *catalog.ActionDef) (payload []byte, key id.ID, next string, err error) {
+func (d *Dispatcher) readPayload(r *http.Request, def *catalog.ActionDef, who identity.Principal) (payload []byte, key id.ID, next string, err error) {
 	keyStr := r.Header.Get("Idempotency-Key")
-	if isJSON(r) {
+	ff, _ := fileFields(def.Type)
+	switch {
+	case isJSON(r):
 		payload, err = io.ReadAll(r.Body)
 		if err != nil {
 			return nil, id.Nil, "", tooLarge(err)
 		}
-	} else {
+	case len(ff) > 0 && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/"):
+		// Files are stored as they arrive, so only those who may run the action
+		// get to store any.
+		if err := def.Authorize(who); err != nil {
+			return nil, id.Nil, "", err
+		}
+		if err := identity.ValidTenant(who.Tenant); err != nil {
+			return nil, id.Nil, "", catalog.Forbidden("no tenant")
+		}
+		form, files, err := d.readMultipart(r.Context(), r, def, who)
+		if err != nil {
+			return nil, id.Nil, "", err
+		}
+		if keyStr == "" {
+			keyStr = form.Get("_key")
+		}
+		next = form.Get("_next")
+		if payload, err = formToJSON(def.Type, form, files); err != nil {
+			return nil, id.Nil, "", err
+		}
+	default:
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			err = r.ParseMultipartForm(MaxBody)
 		} else {

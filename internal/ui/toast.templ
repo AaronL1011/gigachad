@@ -36,7 +36,7 @@ templ toastFrame(kind string) {
 		<div class="toast-body">
 			{ children... }
 		</div>
-		<button type="button" class="toast-close" data-dismiss aria-label="Dismiss">✕</button>
+		<button type="button" class="toast-close" data-dismiss aria-label={ t(ctx, msg.Dismiss()) }>✕</button>
 	</div>
 }
 

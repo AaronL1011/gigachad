@@ -1,9 +1,9 @@
 -- name: ListNotes :many
-SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock, attachment FROM example_notes
 WHERE tenant = ? ORDER BY rank, id;
 
 -- name: GetNote :one
-SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock FROM example_notes
+SELECT id, title, done, rank, version, title_clock, done_clock, rank_clock, attachment FROM example_notes
 WHERE tenant = ? AND id = ?;
 
 -- name: ListDoneNotes :many
@@ -38,6 +38,11 @@ WHERE tenant = sqlc.arg(tenant) AND id = sqlc.arg(id);
 UPDATE example_notes
 SET rank = sqlc.arg(rank), rank_clock = max(rank_clock, CAST(sqlc.arg(clock) AS TEXT)),
     version = sqlc.arg(version), updated_at = sqlc.arg(updated_at)
+WHERE tenant = sqlc.arg(tenant) AND id = sqlc.arg(id);
+
+-- name: AttachToNote :exec
+UPDATE example_notes
+SET attachment = sqlc.arg(attachment), version = sqlc.arg(version), updated_at = sqlc.arg(updated_at)
 WHERE tenant = sqlc.arg(tenant) AND id = sqlc.arg(id);
 
 -- name: DeleteNote :exec

@@ -14,8 +14,8 @@
 // Removing a feature means deleting its line in internal/app/app.go and its folder.
 //
 // Batteries plug into ports: fields with working defaults that a battery replaces
-// during Register (Identify, Scope, Roles, Users, Mailer, Limiter, SignInPath,
-// NoTenantPath), or add to (Models, which New fills from APP_LLM_* settings).
+// during Register (Identify, Scope, Roles, Users, Mailer, Limiter, Files,
+// SignInPath, NoTenantPath), or add to (Models, which New fills from APP_LLM_* settings).
 // Code that needs a capability reads the port when it runs, never at registration,
 // so module order doesn't matter and removing a battery falls back to the default.
 package kernel
@@ -41,6 +41,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/action"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/assets"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/bus"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/codegen"
@@ -50,7 +51,9 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/jobs"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/llm"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/llm/connect"
@@ -59,10 +62,12 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/reactor"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/stream"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/tracing"
 	"github.com/aaronl1011/bootstrap-template/internal/ui"
 	"github.com/aaronl1011/bootstrap-template/web"
 
 	"github.com/a-h/templ"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // Scoper refines an identified principal's tenant and role (the tenancy battery).
@@ -99,6 +104,7 @@ type Kernel struct {
 	Stream    *stream.Hub           // DB commits → browsers
 	Actions   *action.Dispatcher    // the one way to change state
 	Reactors  *reactor.Set          // events → side effects, once per cluster
+	Jobs      *jobs.Queue           // background work: now, later or on a schedule, once per cluster
 	Presence  *presence.Tracker     // who has a live stream open, cluster-wide (set by Start)
 
 	// Ports (see the package doc).
@@ -111,6 +117,7 @@ type Kernel struct {
 	SignInPath   string             // where signed-out visitors go ("" = answer 401)
 	NoTenantPath string             // where users without a tenant go ("" = answer 403)
 	Models       *llm.Router        // language models by endpoint name, from APP_LLM_* (llm.FromEnv); empty = ErrNoModel
+	Files        *blob.Files        // uploaded files (blob.File action fields); default nil: uploads refused
 
 	// Available after Start.
 	Bus    *bus.Bus
@@ -306,6 +313,8 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	k.Actions = action.New(k.Catalog, k.DB, k.Projector, k.Log)
 	k.Actions.Clock = hlc.New(cfg.Node, nil)
 	k.Reactors = reactor.New(k.Catalog, k.Projector, k.Log)
+	k.Jobs = jobs.New(k.Log)
+	k.Jobs.Ready = k.CatchUp
 
 	var a *assets.Assets
 	dist := web.Dist()
@@ -351,12 +360,16 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	}, k.Log))
 	k.Handle("GET "+stream.Path, k.Stream.Handler(k.draining, k.Resolve))
 	k.HandleFunc("GET /_search", k.search)
+	k.HandleFunc("POST "+ui.LocalePath, k.setLocale)
 
 	for _, m := range mods {
 		if err := m.Register(k); err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}
 		k.modules = append(k.modules, m.Name())
+	}
+	if err := k.Actions.CheckFileTags(); err != nil {
+		return nil, err
 	}
 	return k, nil
 }
@@ -366,16 +379,66 @@ func (k *Kernel) Handler() http.Handler {
 	mw := []httpx.Middleware{
 		httpx.WithRecover(k.Log),
 		httpx.WithRequestID(),
+		httpx.WithTracing(untraced),
 		httpx.WithLogging(k.Log),
 		httpx.WithSecurityHeaders(httpx.SecurityOptions{HSTS: k.Config.Secure()}),
 		httpx.WithCrossOriginProtection(),
 		httpx.WithCompression(),
 		withSpeculationRules(k.Assets),
 		httpx.WithFlash(),
+		withLocale,
 		ui.WithEnv(k.uiEnv()),
 		k.withIdentity(),
 	}
-	return httpx.Chain(k.mux, append(mw, k.use...)...)
+	return httpx.Chain(httpx.Routed(k.mux), append(mw, k.use...)...)
+}
+
+// withLocale negotiates each request's language, except for static assets: the
+// same in every language, they mustn't Vary on it (a service worker's cache
+// honours Vary, so a cached asset could miss when the page needs it offline).
+func withLocale(next http.Handler) http.Handler {
+	localized := i18n.Default.Middleware(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, assets.Prefix) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		localized.ServeHTTP(w, r)
+	})
+}
+
+// setLocale remembers someone's language (the footer's picker) in a cookie.
+func (k *Kernel) setLocale(w http.ResponseWriter, r *http.Request) {
+	l := i18n.Default.Locale(r.PostFormValue("lang"))
+	if l == nil {
+		http.Error(w, "unknown language", http.StatusBadRequest)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: i18n.Cookie, Value: l.String(), Path: "/", MaxAge: 400 * 24 * 60 * 60,
+		HttpOnly: true, Secure: k.Config.Secure(), SameSite: http.SameSiteLaxMode,
+	})
+	if httpx.IsHTMX(r) {
+		w.Header().Set("HX-Refresh", "true")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	next := httpx.SafeNext(r.PostFormValue("next"), "")
+	if next == "" {
+		next = "/"
+		if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host {
+			next = httpx.SafeNext(ref.RequestURI(), "/")
+		}
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// untraced leaves long-lived and static requests out of traces: a stream's
+// deliveries are traced with the change they carry instead.
+func untraced(r *http.Request) bool {
+	p := r.URL.Path
+	return p == stream.Path || p == devreload.Path || p == "/healthz" || p == "/readyz" ||
+		strings.HasPrefix(p, assets.Prefix) || strings.HasPrefix(p, "/_dev/")
 }
 
 // uiEnv is computed once, after every module has registered.
@@ -443,6 +506,7 @@ func (k *Kernel) Start(ctx context.Context) error {
 	k.Events = el
 	k.Actions.Attach(el)
 	k.Actions.Limiter = k.Limiter
+	k.Actions.Files = k.Files
 	for _, fn := range k.onStart {
 		if err := fn(ctx); err != nil {
 			return errors.Join(err, b.Close(ctx))
@@ -461,12 +525,53 @@ func (k *Kernel) Start(ctx context.Context) error {
 	if err := k.Reactors.Start(core, el); err != nil {
 		return fail(err)
 	}
+	if err := k.Jobs.Start(core, b.JS); err != nil {
+		return fail(err)
+	}
 	if k.Presence, err = presence.Start(core, b.JS, k.Config.Node, k.Log, k.Stream.Present); err != nil {
 		return fail(err)
 	}
 	k.Stream.OnOpen = k.Presence.Touch
+	if err := k.gauges(); err != nil {
+		return fail(err)
+	}
 	k.started = true
 	return nil
+}
+
+// gauges reports this node's live state as metrics.
+func (k *Kernel) gauges() error {
+	m := tracing.Meter()
+	conns, err := m.Int64ObservableGauge("app.stream.connections", metric.WithDescription("Open stream connections on this node"))
+	if err != nil {
+		return err
+	}
+	seq, err := m.Int64ObservableGauge("app.projector.seq", metric.WithDescription("The last event this node has projected"))
+	if err != nil {
+		return err
+	}
+	reg, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		o.ObserveInt64(conns, int64(k.Stream.Conns()))
+		o.ObserveInt64(seq, int64(k.Projector.Seq())) //nolint:gosec // sequences fit in int64
+		return nil
+	}, conns, seq)
+	if err != nil {
+		return err
+	}
+	k.OnStop(func(context.Context) error { return reg.Unregister() })
+	return nil
+}
+
+// CatchUp waits until this node's projections include everything committed so
+// far, so what's read next is current (as of the call).
+func (k *Kernel) CatchUp(ctx context.Context) error {
+	head, err := k.Events.LastSeq(ctx)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return k.Projector.WaitFor(ctx, head)
 }
 
 // Stop releases what Start acquired, after the hooks registered with OnStop.
@@ -519,7 +624,7 @@ func (k *Kernel) ServeListener(ctx context.Context, ln net.Listener) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	k.ready.Store(true)
-	k.Log.Info("listening", "addr", ln.Addr().String(), "env", k.Config.Env, "modules", k.modules, "rev", revision())
+	k.Log.Info("listening", "addr", ln.Addr().String(), "env", k.Config.Env, "modules", k.modules, "rev", Revision())
 
 	select {
 	case err := <-errc:
@@ -556,12 +661,13 @@ func withSpeculationRules(a *assets.Assets) httpx.Middleware {
 func newLogger(cfg config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	if cfg.Dev() {
-		return slog.New(slog.NewTextHandler(os.Stderr, opts))
+		return slog.New(tracing.LogHandler(slog.NewTextHandler(os.Stderr, opts)))
 	}
-	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+	return slog.New(tracing.LogHandler(slog.NewJSONHandler(os.Stderr, opts)))
 }
 
-func revision() string {
+// Revision is the VCS revision the binary was built from ("dev" if unknown).
+func Revision() string {
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range bi.Settings {
 			if s.Key == "vcs.revision" && len(s.Value) >= 7 {

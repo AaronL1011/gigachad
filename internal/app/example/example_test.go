@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example"
+	"github.com/aaronl1011/bootstrap-template/internal/modules/uploads"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/eventlog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/hlc"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
@@ -380,5 +382,93 @@ func TestActionCommitsWhenTheClientLeaves(t *testing.T) {
 	_ = h.K.Projector.WaitFor(wctx, 1) // nobody waited for the projection
 	if _, body := h.Page(t, "/example"); !strings.Contains(body, "left in a hurry") {
 		t.Fatal("the change was dropped with the request")
+	}
+}
+
+// A file attached from the history dialog (a multipart action form) streams the
+// row's 📎 link and the dialog's attachment section to every tab.
+func TestAttachAFile(t *testing.T) {
+	h := kerneltest.Start(t, uploads.Module(), example.Module())
+	n := h.MustDo(t, "notes.create.v1", map[string]any{"title": "receipt"})
+	tab := h.Stream(t, "", "", example.Channel)
+
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
+	resp := h.Client().Upload(t, "/a/notes.attach.v1", url.Values{"note_id": {n.ActionID}, "_key": {id.New().String()}},
+		[]kerneltest.Part{{Field: "file", Name: "receipt.png", Body: png}}, "HX-Request", "true")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("attach: %d", resp.StatusCode)
+	}
+	m := tab.Next(t)
+	for _, want := range []string{`hx-target="#note-` + n.ActionID, `aria-label="Attachment: receipt.png"`, `hx-target="#attachment-` + n.ActionID, `<img class="attachment-preview"`, "Replace"} {
+		if !strings.Contains(m.Data, want) {
+			t.Fatalf("stream lacks %s:\n%s", want, m.Data)
+		}
+	}
+	if _, body := h.Page(t, "/example/notes/"+n.ActionID+"/history"); !strings.Contains(body, "attached “receipt.png”") {
+		t.Fatal("history doesn't show the attachment")
+	}
+	// Without uploads, a form with a file is refused (the field takes a file).
+	plain := kerneltest.Start(t, example.Module())
+	n2 := plain.MustDo(t, "notes.create.v1", map[string]any{"title": "x"})
+	r := plain.Client().Upload(t, "/a/notes.attach.v1", url.Values{"note_id": {n2.ActionID}}, []kerneltest.Part{{Field: "file", Name: "a.png", Body: png}}, "Accept", "application/json")
+	if r.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("no uploads battery: %d", r.StatusCode)
+	}
+}
+
+// Each tab gets live changes in its own language: the hub renders an event once
+// per locale in use, and on demand for a reconnect in another.
+func TestStreamsInEachTabsLanguage(t *testing.T) {
+	h := kerneltest.Start(t, example.Module())
+	german := h.NewClient()
+	if r := german.Post(t, "/locale", url.Values{"lang": {"de"}, "next": {"/example"}}); r.StatusCode != http.StatusSeeOther {
+		t.Fatalf("set locale: %d", r.StatusCode)
+	}
+	if _, page := german.Page(t, "/example"); !strings.Contains(page, `<html lang="de"`) || !strings.Contains(page, "Noch keine Notizen.") ||
+		!strings.Contains(page, `id="messages"`) || !strings.Contains(page, "Verbinde…") {
+		t.Fatal("the page isn't in German")
+	}
+	en, de := h.Stream(t, "", "", example.Channel), german.Stream(t, "", "", example.Channel)
+
+	res := h.MustDo(t, "notes.create.v1", map[string]any{"title": "Milch"})
+	if m := en.Next(t); !strings.Contains(m.Data, `aria-label="Delete"`) {
+		t.Fatalf("english tab: %s", m.Data)
+	}
+	if m := de.Next(t); !strings.Contains(m.Data, `aria-label="Löschen"`) {
+		t.Fatalf("german tab: %s", m.Data)
+	}
+	// With no German tab open, a change renders in English only; a German tab
+	// reconnecting gets it rendered in German then.
+	de.Close()
+	waitFor(t, func() bool { return h.K.Stream.Conns() == 1 })
+	res = h.MustDo(t, "notes.rename.v1", map[string]any{"note_id": res.ActionID, "title": "Hafermilch"})
+	en.Next(t)
+	de2 := german.Stream(t, fmt.Sprint(res.Seq-1), "", example.Channel)
+	if m := de2.Next(t); !strings.Contains(m.Data, `aria-label="Löschen"`) || !strings.Contains(m.Data, "Hafermilch") {
+		t.Fatalf("german reconnect: %s", m.Data)
+	}
+	// Pages vary by language; static assets don't, or a service worker's cache
+	// (which honours Vary) misses them offline.
+	if v := german.Get(t, "/example").Header.Values("Vary"); !slices.Contains(v, "Accept-Language") {
+		t.Errorf("page Vary = %v", v)
+	}
+	if h.K.Assets.Has("app.css") { // built by make web
+		if v := german.Get(t, h.K.Assets.URL("app.css")).Header.Values("Vary"); slices.Contains(v, "Accept-Language") {
+			t.Errorf("asset Vary = %v", v)
+		}
+	}
+	// Success toasts are translated too.
+	resp := german.Form(t, "notes.clear_done.v1", url.Values{}, "HX-Request", "true")
+	if b, _ := io.ReadAll(resp.Body); !strings.Contains(string(b), "Erledigte Notizen gelöscht") {
+		t.Fatalf("toast: %s", b)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
 	}
 }

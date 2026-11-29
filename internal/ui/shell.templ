@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
+
 // Shell is the app frame: sticky header, main content, footer.
 templ Shell(title string) {
 	@Page(title) {
@@ -10,9 +12,9 @@ templ Shell(title string) {
 						<img src={ Asset(ctx, "root/icon.svg") } alt="" width="22" height="22"/>
 						bootstrap
 					</a>
-					<nav class="cluster shell-nav" aria-label="Account">
+					<nav class="cluster shell-nav" aria-label={ t(ctx, msg.NavAccount()) }>
 						@CommandPalette()
-						<connection-status>Online</connection-status>
+						<connection-status>@msg.Online()</connection-status>
 						for _, item := range EnvFrom(ctx).Header {
 							@item
 						}
@@ -25,8 +27,25 @@ templ Shell(title string) {
 			<footer class="shell-footer">
 				<div class="center cluster">
 					<span>Go · templ · htmx 4 · Web Components · NATS JetStream · SQLite</span>
+					@LanguagePicker()
 				</div>
 			</footer>
 		</div>
+	}
+}
+
+// LanguagePicker switches the interface language, when there's more than one.
+// It posts on change with JavaScript, and has a button without.
+templ LanguagePicker() {
+	if locales := i18n.Default.Locales(); len(locales) > 1 {
+		<form class="cluster language-picker" method="post" action={ templ.SafeURL(LocalePath) } hx-post={ LocalePath } hx-trigger="change" hx-swap="none">
+			<label class="visually-hidden" for="language">@msg.LanguageLabel()</label>
+			<select id="language" class="input" name="lang">
+				for _, l := range locales {
+					<option value={ l.String() } lang={ l.String() } selected?={ l.String() == i18n.From(ctx).String() }>{ l.Name() }</option>
+				}
+			</select>
+			<noscript><button class="btn ghost">@msg.LanguageChange()</button></noscript>
+		</form>
 	}
 }

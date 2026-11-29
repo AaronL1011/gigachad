@@ -90,6 +90,20 @@ func (q *Queries) DeleteKey(ctx context.Context, arg DeleteKeyParams) error {
 	return err
 }
 
+const deleteRoutine = `-- name: DeleteRoutine :exec
+DELETE FROM agent_routines WHERE tenant = ? AND id = ?
+`
+
+type DeleteRoutineParams struct {
+	Tenant string
+	ID     id.ID
+}
+
+func (q *Queries) DeleteRoutine(ctx context.Context, arg DeleteRoutineParams) error {
+	_, err := q.db.ExecContext(ctx, deleteRoutine, arg.Tenant, arg.ID)
+	return err
+}
+
 const deleteThread = `-- name: DeleteThread :exec
 DELETE FROM agent_threads WHERE tenant = ? AND id = ?
 `
@@ -182,8 +196,36 @@ func (q *Queries) GetKey(ctx context.Context, arg GetKeyParams) (AgentKey, error
 	return i, err
 }
 
+const getRoutine = `-- name: GetRoutine :one
+SELECT tenant, id, actor, name, instructions, schedule, zone, version, last_thread, last_run, created_at FROM agent_routines WHERE tenant = ? AND id = ?
+`
+
+type GetRoutineParams struct {
+	Tenant string
+	ID     id.ID
+}
+
+func (q *Queries) GetRoutine(ctx context.Context, arg GetRoutineParams) (AgentRoutine, error) {
+	row := q.db.QueryRowContext(ctx, getRoutine, arg.Tenant, arg.ID)
+	var i AgentRoutine
+	err := row.Scan(
+		&i.Tenant,
+		&i.ID,
+		&i.Actor,
+		&i.Name,
+		&i.Instructions,
+		&i.Schedule,
+		&i.Zone,
+		&i.Version,
+		&i.LastThread,
+		&i.LastRun,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getThread = `-- name: GetThread :one
-SELECT tenant, id, actor, kind, title, endpoint, status, version, tokens_in, tokens_out, created_at, updated_at FROM agent_threads WHERE tenant = ? AND id = ?
+SELECT tenant, id, actor, kind, title, endpoint, status, version, tokens_in, tokens_out, created_at, updated_at, routine FROM agent_threads WHERE tenant = ? AND id = ?
 `
 
 type GetThreadParams struct {
@@ -207,6 +249,7 @@ func (q *Queries) GetThread(ctx context.Context, arg GetThreadParams) (AgentThre
 		&i.TokensOut,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Routine,
 	)
 	return i, err
 }
@@ -299,8 +342,8 @@ func (q *Queries) InsertKey(ctx context.Context, arg InsertKeyParams) error {
 }
 
 const insertThread = `-- name: InsertThread :exec
-INSERT INTO agent_threads (tenant, id, actor, kind, title, endpoint, status, version, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)
+INSERT INTO agent_threads (tenant, id, actor, kind, title, endpoint, routine, status, version, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)
 `
 
 type InsertThreadParams struct {
@@ -310,6 +353,7 @@ type InsertThreadParams struct {
 	Kind      string
 	Title     string
 	Endpoint  string
+	Routine   id.ID
 	Version   int64
 	CreatedAt string
 	UpdatedAt string
@@ -323,6 +367,7 @@ func (q *Queries) InsertThread(ctx context.Context, arg InsertThreadParams) erro
 		arg.Kind,
 		arg.Title,
 		arg.Endpoint,
+		arg.Routine,
 		arg.Version,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -474,8 +519,52 @@ func (q *Queries) ListKeys(ctx context.Context, arg ListKeysParams) ([]AgentKey,
 	return items, nil
 }
 
+const listRoutines = `-- name: ListRoutines :many
+SELECT tenant, id, actor, name, instructions, schedule, zone, version, last_thread, last_run, created_at FROM agent_routines WHERE tenant = ? AND actor = ? ORDER BY created_at, id
+`
+
+type ListRoutinesParams struct {
+	Tenant string
+	Actor  string
+}
+
+func (q *Queries) ListRoutines(ctx context.Context, arg ListRoutinesParams) ([]AgentRoutine, error) {
+	rows, err := q.db.QueryContext(ctx, listRoutines, arg.Tenant, arg.Actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AgentRoutine{}
+	for rows.Next() {
+		var i AgentRoutine
+		if err := rows.Scan(
+			&i.Tenant,
+			&i.ID,
+			&i.Actor,
+			&i.Name,
+			&i.Instructions,
+			&i.Schedule,
+			&i.Zone,
+			&i.Version,
+			&i.LastThread,
+			&i.LastRun,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listThreads = `-- name: ListThreads :many
-SELECT tenant, id, actor, kind, title, endpoint, status, version, tokens_in, tokens_out, created_at, updated_at FROM agent_threads WHERE tenant = ? AND actor = ? ORDER BY updated_at DESC, id DESC LIMIT 50
+SELECT tenant, id, actor, kind, title, endpoint, status, version, tokens_in, tokens_out, created_at, updated_at, routine FROM agent_threads WHERE tenant = ? AND actor = ? ORDER BY updated_at DESC, id DESC LIMIT 50
 `
 
 type ListThreadsParams struct {
@@ -505,6 +594,7 @@ func (q *Queries) ListThreads(ctx context.Context, arg ListThreadsParams) ([]Age
 			&i.TokensOut,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Routine,
 		); err != nil {
 			return nil, err
 		}
@@ -517,6 +607,27 @@ func (q *Queries) ListThreads(ctx context.Context, arg ListThreadsParams) ([]Age
 		return nil, err
 	}
 	return items, nil
+}
+
+const routineRan = `-- name: RoutineRan :exec
+UPDATE agent_routines SET last_thread = ?, last_run = ? WHERE tenant = ? AND id = ?
+`
+
+type RoutineRanParams struct {
+	LastThread id.ID
+	LastRun    string
+	Tenant     string
+	ID         id.ID
+}
+
+func (q *Queries) RoutineRan(ctx context.Context, arg RoutineRanParams) error {
+	_, err := q.db.ExecContext(ctx, routineRan,
+		arg.LastThread,
+		arg.LastRun,
+		arg.Tenant,
+		arg.ID,
+	)
+	return err
 }
 
 const setCallResult = `-- name: SetCallResult :exec
@@ -610,6 +721,41 @@ func (q *Queries) TouchThread(ctx context.Context, arg TouchThreadParams) error 
 		arg.UpdatedAt,
 		arg.Tenant,
 		arg.ID,
+	)
+	return err
+}
+
+const upsertRoutine = `-- name: UpsertRoutine :exec
+INSERT INTO agent_routines (tenant, id, actor, name, instructions, schedule, zone, version, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (tenant, id) DO UPDATE SET
+    name = excluded.name, instructions = excluded.instructions, schedule = excluded.schedule,
+    zone = excluded.zone, version = excluded.version
+`
+
+type UpsertRoutineParams struct {
+	Tenant       string
+	ID           id.ID
+	Actor        string
+	Name         string
+	Instructions string
+	Schedule     string
+	Zone         string
+	Version      int64
+	CreatedAt    string
+}
+
+func (q *Queries) UpsertRoutine(ctx context.Context, arg UpsertRoutineParams) error {
+	_, err := q.db.ExecContext(ctx, upsertRoutine,
+		arg.Tenant,
+		arg.ID,
+		arg.Actor,
+		arg.Name,
+		arg.Instructions,
+		arg.Schedule,
+		arg.Zone,
+		arg.Version,
+		arg.CreatedAt,
 	)
 	return err
 }

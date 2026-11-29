@@ -20,4 +20,5 @@ type ExampleNote struct {
 	TitleClock string
 	DoneClock  string
 	RankClock  string
+	Attachment string
 }

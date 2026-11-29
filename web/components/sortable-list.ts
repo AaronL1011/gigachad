@@ -1,5 +1,6 @@
 import { ActionError, post } from "../lib/actions.ts";
 import { BaseElement, define } from "../lib/element.ts";
+import { t } from "../lib/i18n.ts";
 import { toast } from "./toast-stack.ts";
 
 /**
@@ -199,7 +200,13 @@ export class SortableList extends BaseElement {
       if (!other) return;
       this.#shift(item, other, e.key === "ArrowUp" ? "before" : "after", true);
       const items = this.#items();
-      this.#say(`${this.#label(item)}, position ${items.indexOf(item) + 1} of ${items.length}.`);
+      this.#say(
+        t("sortable.moved", {
+          label: this.#label(item),
+          position: items.indexOf(item) + 1,
+          total: items.length,
+        }),
+      );
     } else if (held && e.key === "Escape") {
       e.preventDefault();
       this.#drop(false);
@@ -212,8 +219,11 @@ export class SortableList extends BaseElement {
     this.#handleOf(item)?.setAttribute("aria-pressed", "true");
     const items = this.#items();
     this.#say(
-      `Picked up ${this.#label(item)}, position ${items.indexOf(item) + 1} of ${items.length}. ` +
-        "Arrow keys move it, Space drops it, Escape cancels.",
+      t("sortable.picked", {
+        label: this.#label(item),
+        position: items.indexOf(item) + 1,
+        total: items.length,
+      }),
     );
   }
 
@@ -224,12 +234,12 @@ export class SortableList extends BaseElement {
     delete h.item.dataset.grabbed;
     this.#handleOf(h.item)?.removeAttribute("aria-pressed");
     if (commit) {
-      this.#say(`Dropped ${this.#label(h.item)}.`);
+      this.#say(t("sortable.dropped", { label: this.#label(h.item) }));
       this.#commit(h.item, h.origin);
     } else {
       this.#restore(h.origin);
       this.#handleOf(h.item)?.focus();
-      this.#say("Move cancelled.");
+      this.#say(t("sortable.cancelled"));
     }
   }
 
@@ -283,7 +293,7 @@ export class SortableList extends BaseElement {
     };
     post(action, payload).catch((err: unknown) => {
       this.#restore(origin);
-      toast(err instanceof ActionError ? err.message : "Couldn't save the new order.", "error");
+      toast(err instanceof ActionError ? err.message : t("sortable.failed"), "error");
     });
   }
 

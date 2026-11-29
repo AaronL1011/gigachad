@@ -20,7 +20,8 @@ dev: ## Run with live reload (Go restarts, CSS hot-swaps, page reloads)
 	@$(GO) run ./cmd/dev
 
 .PHONY: gen
-gen: ## Generate code: templ views, sqlc queries, catalog → TS types + JSON Schema
+gen: ## Generate code: messages, templ views, sqlc queries, catalog → TS types + JSON Schema
+	@$(GO) run ./cmd/msggen .
 	@$(GO) tool templ generate -log-level error
 	@$(TOOLS) sqlc generate
 	@$(GO) run ./cmd/app gen .
@@ -78,7 +79,7 @@ budget: build ## Enforce payload, size, cold-start and latency budgets
 
 .PHONY: ci
 ci: check test budget e2e ## Everything CI runs
-	@git diff --exit-code --stat -- web/gen '*/store/*.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }
+	@git diff --exit-code --stat -- web/gen '*/store/*.go' '*messages_gen.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }
 
 ## —— Ship ——————————————————————————————————————————————————
 .PHONY: build

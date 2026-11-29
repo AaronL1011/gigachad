@@ -178,10 +178,10 @@ templ accountMenu(a *Auth) {
 	if p, _ := identity.From(ctx); p.Authenticated() {
 		<a class="btn ghost" href="/account">{ a.label(ctx, p.Actor) }</a>
 		<form method="post" action="/auth/logout">
-			<button class="btn ghost">Sign out</button>
+			<button class="btn ghost">@msg.SignOut()</button>
 		</form>
 	} else {
-		<a class="btn ghost" href={ SignInPath }>Sign in</a>
+		<a class="btn ghost" href={ SignInPath }>@msg.SignIn()</a>
 	}
 }
 

@@ -17,7 +17,7 @@ func (r *runner) request(ctx context.Context, th store.AgentThread, who identity
 	tools := r.tb.For(who, AccessWrite, true)
 	req := llm.Request{
 		Endpoint:  th.Endpoint,
-		System:    r.system(ctx, who, len(tools) > 0),
+		System:    r.system(ctx, th, who, len(tools) > 0),
 		Messages:  trim(messages(items, calls), r.opts.History),
 		MaxTokens: r.opts.MaxTokens,
 	}
@@ -25,12 +25,15 @@ func (r *runner) request(ctx context.Context, th store.AgentThread, who identity
 		req.Endpoint = "" // the thread's endpoint was disconnected: use the default
 	}
 	for _, t := range tools {
+		if proposeOnly(th) {
+			t = t.Proposed()
+		}
 		req.Tools = append(req.Tools, t.LLM())
 	}
 	return req
 }
 
-func (r *runner) system(ctx context.Context, who identity.Principal, tools bool) string {
+func (r *runner) system(ctx context.Context, th store.AgentThread, who identity.Principal, tools bool) string {
 	name := "the user"
 	if u, err := r.users().User(ctx, who.Actor); err == nil && u.Label() != "" {
 		name = u.Label()
@@ -46,6 +49,10 @@ func (r *runner) system(ctx context.Context, who identity.Principal, tools bool)
 		b.WriteString("- If a tool fails, read its error: fix the call and try again, or explain what went wrong.\n")
 	} else {
 		b.WriteString("You have no tools here, so you can only talk: you can't see or change anything in the app.\n")
+	}
+	if th.Kind == KindRoutine {
+		b.WriteString("\nThis is a routine, \"" + th.Title + "\", which " + name + " set up to run on a schedule. Nobody is watching as you work: " +
+			"every change you'd make is proposed, and " + name + " reviews the proposals later. Finish with a short summary of what you found and what you proposed.\n")
 	}
 	b.WriteString("Keep replies short and plain.")
 	if r.opts.Instructions != "" {

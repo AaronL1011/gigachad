@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
+
 // htmxConfig keeps htmx CSP-clean: no injected <style>, no eval-based features.
 // View Transitions are opt-in per swap (hx-swap="… transition:true"), not global.
 // Streamed updates arrive while the user is interacting, and a running view
@@ -10,7 +12,7 @@ const htmxConfig = `{"includeIndicatorCSS":false,"transitions":false,"prefix":""
 // Page is the document shell every full page renders inside.
 templ Page(title string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang={ i18n.From(ctx).String() } dir={ i18n.From(ctx).Dir() }>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
@@ -22,6 +24,7 @@ templ Page(title string) {
 			<link rel="icon" href={ Asset(ctx, "root/icon.svg") } type="image/svg+xml"/>
 			<link rel="manifest" href={ Asset(ctx, "app.webmanifest") }/>
 			<link rel="stylesheet" href={ Asset(ctx, "app.css") }/>
+			@clientMessages()
 			<script src={ Asset(ctx, "reveal.js") }></script>
 			<script src={ Asset(ctx, "vendor.js") } defer></script>
 			<script type="module" src={ Asset(ctx, "app.js") }></script>
@@ -44,17 +47,14 @@ templ Page(title string) {
 // OfflinePage is what the service worker shows for a page this device hasn't
 // saved. It belongs to no one (no data-scope), since it's cached for every visitor.
 templ OfflinePage() {
-	@Page("Offline") {
+	@Page(t(ctx, msg.Offline())) {
 		<main class="center stack prose" data-gap="m" id="main" data-offline-page>
-			<p class="eyebrow">Offline</p>
-			<h1>You’re offline.</h1>
-			<p class="lede">
-				This page isn’t saved on this device yet. Pages you’ve opened before still work offline, and changes
-				you make there are kept and sent when you’re back.
-			</p>
+			<p class="eyebrow">@msg.Offline()</p>
+			<h1>@msg.OfflineHeading()</h1>
+			<p class="lede">@msg.OfflineLede()</p>
 			<p class="cluster">
-				<a class="btn primary" href="">Try again</a>
-				<a class="btn" href="/">Home</a>
+				<a class="btn primary" href="">@msg.TryAgain()</a>
+				<a class="btn" href="/">@msg.Home()</a>
 			</p>
 		</main>
 	}
