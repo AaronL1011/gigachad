@@ -48,3 +48,20 @@ sql:
             go_type: github.com/aaronl1011/bootstrap-template/internal/platform/identity.Role
           - column: tenancy_invites.role
             go_type: github.com/aaronl1011/bootstrap-template/internal/platform/identity.Role
+  - engine: sqlite
+    schema: internal/modules/agent/migrations
+    queries: internal/modules/agent/queries.sql
+    gen:
+      go:
+        package: store
+        out: internal/modules/agent/store
+        emit_empty_slices: true
+        overrides:
+          - column: agent_threads.id
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_items.thread_id
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_calls.thread_id
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID
+          - column: agent_keys.id
+            go_type: github.com/aaronl1011/bootstrap-template/internal/platform/id.ID

@@ -18,6 +18,7 @@ type Cmd struct {
 	Actor      string
 	Tenant     string
 	Role       identity.Role // the actor's role in Tenant (identity.System for trusted code)
+	Agent      string        // the software acting for Actor, if any (recorded on its events)
 	Now        time.Time
 	// Clock stamps this action's events (an hlc.Timestamp). It records when the
 	// change was made, which for an offline change synced later is in the past.
@@ -40,7 +41,7 @@ type Pending struct {
 // NewCmd creates a Cmd. The dispatcher uses it, and so do handler tests.
 func NewCmd(c *Catalog, actionID id.ID, actionName string, who identity.Principal, now time.Time) *Cmd {
 	return &Cmd{
-		ActionID: actionID, ActionName: actionName, Actor: who.Actor, Tenant: who.Tenant, Role: who.Role, Now: now,
+		ActionID: actionID, ActionName: actionName, Actor: who.Actor, Tenant: who.Tenant, Role: who.Role, Agent: who.Agent, Now: now,
 		cat: c, expects: map[id.ID]uint64{},
 	}
 }

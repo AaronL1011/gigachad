@@ -49,7 +49,8 @@ one, an agentic multi-user task manager, is a **separate project** that also pro
 | IDs / clocks       | UUIDv7 for IDs; Hybrid Logical Clocks for conflict ordering            |
 | Auth               | Passkeys (go-webauthn) + magic-link fallback; `__Host-` session cookies |
 | CSRF               | Go `http.CrossOriginProtection` (Fetch Metadata) + SameSite            |
-| LLM                | Provider-neutral interface; raw `net/http` OpenAI-compatible adapter (default: OpenRouter; also covers Ollama/vLLM) + `fake` |
+| LLM                | Provider-neutral interface; raw `net/http` adapters for OpenAI Chat Completions (OpenAI, Ollama, LM Studio, llama.cpp, vLLM, OpenRouter, Gemini, Groq, …) and Anthropic Messages, endpoint presets from env, `connect.Register` for other APIs, `fake` |
+| Agents in          | MCP server (Streamable HTTP, stateless JSON) at `/mcp`, per-user hashed keys |
 | Observability      | OpenTelemetry (traces + metrics), slog bridge, trace context carried in envelopes |
 | Tooling            | Plain `Makefile`; Go `tool` directives pin all Go tools (`go tool templ`, `go tool sqlc`, …) |
 | E2E                | go-rod (Go-native browser automation; offline tests cut a profile's own proxy link) |
@@ -199,25 +200,31 @@ HLC and rank logic live on the server only: clients send an age and a neighbour,
 
 ### 3.5 The agent runtime (generic)
 
-- `llm.Provider` interface: `Stream(ctx, Request) iter.Seq2[Chunk, error]`. Chunks are text deltas,
-  tool calls and usage.
-- Adapters live in separate packages using raw `net/http` (no SDKs): `openai` (any OpenAI-compatible endpoint;
-  default base URL OpenRouter, so any model is one env var away) and `fake` (scripted, for deterministic tests).
-- **The tools are the catalog.** Every action marked `catalog.AgentTool()` becomes a tool with a generated
-  schema. The agent acts *as the user*, so the same policies and validation apply and the agent can never do more
-  than the user could.
-- **Agent-composable UI.** Modules register typed *view specs* (a name, a parameter struct and a templ renderer).
-  The agent composes layouts from them through a generic `views.compose.v1` action, and the server renders
-  them. Which views exist is up to the app.
-- **Runs are durable jobs** on JetStream: they survive node loss and are resumable. Token deltas are published on
-  core NATS (ephemeral) and streamed to the tab.
-- **Autonomy policy** is declared per action:
-  - `direct`: the agent may run it.
-  - `confirm`: it comes back as a typed *proposal* that the user accepts.
-  - `never`: not exposed to the agent.
-  - **Scheduled agents** (cron jobs) run with proposal-only rights.
-- An eval harness (`make eval`) replays recorded transcripts through the `fake` provider, plus an optional
-  live-model run.
+- **Models are configuration.** `llm.Provider` is `Stream(ctx, Request) iter.Seq2[Chunk, error]` (text deltas,
+  tool calls, usage, stop reason). Adapters use raw `net/http`, no SDKs: `openai` (Chat Completions, which nearly
+  every local server and gateway speaks), `anthropic` (Messages) and `fake` (scripted, plus a dev stand-in).
+  `llm.FromEnv` reads endpoints (`APP_LLM_URL` = a preset or URL, `_MODEL`, `_KEY`, `_API`, `_HEADERS`; more
+  named in `APP_LLM_ENDPOINTS`), and `kernel.New` connects them to `k.Models` (an `llm.Router`) through
+  `llm/connect`, failing at boot on a mistake. `connect.Register(api, adapter)` adds another API.
+- **The tools are the catalog.** Actions and queries opt in with `catalog.Agent(Direct|Confirm)`; the default is
+  never. Schemas come from `codegen.SchemaOf`, descriptions from `catalog.Doc` and `doc:` tags. A tool runs
+  through the dispatcher as the person (`Principal.Agent` set, role re-resolved via `k.Roles` each step), so the
+  agent can never do more than they could, and every event it causes carries `Envelope.Agent`.
+- **Queries** (`catalog.DefineQuery[Q, R]`) are typed reads for agents. A query whose result is a
+  `templ.Component` is a **view**: the assistant shows it in the conversation, rendered for the reader with
+  current data whenever the conversation renders. Which views exist is up to the app.
+- **Autonomy:** `direct` runs; `confirm` becomes a proposal the person approves or declines (asking something
+  else declines what's waiting); anything else is invisible.
+- **Runs are event-sourced conversations.** A thread's events are its transcript (asked, replied with calls,
+  tool ran, proposed, decided, run ended). A reactor on each takes the next step once it commits, and records the
+  outcome against the thread version it read (`agent.record.v1`), so a stale or duplicate step records nothing.
+  Runs survive restarts, run once per cluster, are stoppable (cancelling the in-flight step on whichever node
+  has it) and retryable. Token deltas are `Hub.Push` partials (core NATS, not stored) on a private channel.
+- **Bring your own agent:** `/mcp` serves the same tools to any MCP client, authenticated by a per-user key
+  (read or read-write, hashed, revocable). `confirm` tools become proposals in the key's own thread.
+- **Evals:** `make eval` runs `agenteval` cases (beside each module, `eval_test.go`, build tag `eval`) against
+  the configured model and reports steps, tokens and time. Deterministic tests use `fake.Script`.
+- **Scheduled agents** (proposal-only, on cron) wait for the jobs battery (M6).
 
 ### 3.6 Identity and tenancy (generic)
 
@@ -239,15 +246,15 @@ HLC and rank logic live on the server only: clients send an age and a neighbour,
 // internal/app/app.go (cmd/app runs kernel.Main(app.Modules()...))
 func Modules() []kernel.Module {
     return []kernel.Module{
-        email.Module(), ratelimit.Module(), auth.Module(), tenancy.Module(),
-        // later: telemetry, jobs, uploads, i18n, agent
+        email.Module(), ratelimit.Module(), auth.Module(), tenancy.Module(), agent.Module(),
+        // later: telemetry, jobs, uploads, i18n
         home.Module(), example.Module(),
     }
 }
 ```
 
-A module is `kernel.ModuleFunc{ID, Fn}`. Batteries fill kernel *ports* (`Identify`, `Scope`, `Users`, `Mailer`,
-`Limiter`, `SignInPath`, `NoTenantPath`) and add header items, routes, catalog entries and reactors.
+A module is `kernel.ModuleFunc{ID, Fn}`. Batteries fill kernel *ports* (`Identify`, `Scope`, `Roles`, `Users`,
+`Mailer`, `Limiter`, `SignInPath`, `NoTenantPath`; `Models` is filled from config) and add header items, routes, catalog entries and reactors.
 
 | Module     | Contents |
 |------------|----------|
@@ -280,7 +287,8 @@ bootstrap-template/
 │   ├── platform/                # the kernel: small, stable, boring
 │   │   ├── kernel/ httpx/ assets/ config/ devreload/
 │   │   ├── catalog/ bus/ db/ projection/ stream/ action/ id/ codegen/ hlc/ rank/
-│   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry tenancy agent llm/…
+│   │   ├── llm/ (openai/ anthropic/ fake/ connect/)
+│   ├── modules/                 # batteries: auth email jobs uploads i18n ratelimit telemetry tenancy agent
 │   ├── app/                     # app.go (the module list: the composition root) + feature modules
 │   │   ├── home/
 │   │   └── example/             # deletable reference module: catalog.go handle.go project.go stream.go
@@ -344,8 +352,8 @@ Each milestone ends with something you can demo and with `make check test e2e` g
 | M2 ✅ | **Identity and tenancy:** passkeys, magic link, sessions (KV), email + dev mailbox, tenants, roles, invites, action policies, tenant-scoped streams, rate limits | Two users in one tenant, each seeing the other's edits; a third tenant sees nothing |
 | M3 ✅ | **Client runtime, UI kit and DX:** generic components (toasts, dialog, command palette, sortable list, form behaviours), `make new` scaffolder, go-rod e2e harness | `make new name=x` gives a working, tested, streaming module in seconds |
 | M4 ✅ | **Offline sync engine:** SW, IndexedDB store, outbox, HLC, per-field LWW, fractional rank, rebase, synced-collection API | The example module works offline and converges with concurrent edits |
-| M5 | **Agent runtime:** llm interface, OpenAI-compatible adapter, catalog→tools, autonomy policies, proposals, durable runs, token streaming, agent-composable views, scheduled agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
-| M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces | A trace waterfall from click to SSE |
+| M5 ✅ | **Agent runtime:** llm interface, OpenAI-compatible and Anthropic adapters, BYO endpoints, catalog→tools, queries and views, autonomy policies, proposals, durable runs, token streaming, MCP for connected agents, eval harness | Ask in natural language and the example module's actions run, streamed live |
+| M6 | **Remaining batteries:** jobs and cron, uploads, i18n, end-to-end OTel traces, scheduled (proposal-only) agents | A trace waterfall from click to SSE |
 | M7 | **Scale proof:** `make cluster`, cross-node e2e, `make bench` numbers recorded in docs | A tab on node A sees writes from node B; published fan-out numbers |
 | M8 | **Docs and generation:** README, ARCHITECTURE, guides, ADRs, `gonew` flow | `gonew` produces a fresh app that passes `make ci` |
 
@@ -361,7 +369,7 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D1 | JetStream log is the source of truth; SQLite is a per-node projection (§3.1). |
 | D2 | First-route JS budget: ≤ 30 KB gz. |
 | D3 | Agent runs on request (with confirmation for destructive actions) **and** as scheduled, proposal-only suggestions. |
-| D4 | LLM: one OpenAI-compatible adapter, OpenRouter by default; `fake` for tests and dev. |
+| D4 | LLM: provider-neutral, raw-HTTP adapters (OpenAI-compatible and Anthropic), endpoints from configuration with no default provider; `fake` for tests and dev (superseded in M5 by D28). |
 | D5 | Node only for `make check` (TypeScript 7 `tsc` and Biome). Never needed to build or run. |
 | D6 | MIT licence. GitHub Actions CI from M0. |
 | D7 | Evergreen browsers; View Transitions, Speculation Rules and Background Sync are progressive enhancements. |
@@ -382,6 +390,11 @@ Anything it needs that turns out to be generic is pushed back upstream.
 | D22 | Clocks are assigned by the server. A queued change carries its age (`Action-Age`, measured on the client's own clock), which the server turns into an HLC time stored with the event (`Ev-Clock`). Clients never compute a clock or a rank, so there's no TS port of either. |
 | D23 | Queued changes carry the session they were made in (`Action-Scope` = actor/tenant) and wait (412) rather than land in another account or workspace. Saved pages are dropped on sign-out or a workspace switch. |
 | D24 | An action, once received, runs to completion even if the client goes away (`context.WithoutCancel`, `CommitTimeout`): a click followed at once by a navigation must not lose the change. |
+| D25 | Agent runs are event-sourced conversations driven by reactors, not a separate job system: each step is recorded against the thread version it read, which makes runs durable, once-per-cluster, stoppable and auditable with no new machinery. |
+| D26 | Agent-composable UI is views as queries: a `catalog.DefineQuery` returning a `templ.Component`, called like any tool and rendered live for the reader. It replaces the planned `views.compose.v1`: no second registry, and views get the catalog's typing, schemas and authorization. |
+| D27 | Connected agents come in through MCP (Streamable HTTP, one JSON response per request, no session), with per-user keys (hashed, read or read-write). Their `confirm` calls are proposals in a per-key thread, decided in the same UI as the assistant's. |
+| D28 | Models are configuration: `APP_LLM_*` endpoints with presets, several at once, connected in `kernel.New` and checked at boot. Another API is one `connect.Register` call. There's no default hosted provider; dev gets a stand-in. |
+| D29 | An agent is always someone's: `Principal.Agent` names it, events record it (`Ev-Agent`), and its role is the person's, re-resolved through `k.Roles` at every step or request, so removal or demotion applies at once. |
 
 ## 10. Implementation notes
 
@@ -507,3 +520,28 @@ Anything it needs that turns out to be generic is pushed back upstream.
   because Chrome's offline emulation doesn't cover requests a service worker passes through. `App.Join` adds
   a member over HTTP. Four tests cover: offline changes surviving a reload and syncing; per-field LWW in both
   directions; a refused change being undone; and queued changes outliving their tab.
+
+### From M5
+
+- **Steps read the log head.** The projector batches by what's pending, so one atomic commit can land in two
+  projection transactions. A step waits for the projector to reach the event log's last sequence before
+  reading the thread, or it could act on half a commit (seen as a duplicate model call under `-race`).
+- **Stopping** commits `RunEnded{stopped}`. An `AfterCommit` hook on every node cancels that thread's in-flight
+  step; the step then records nothing. Results of tools that did run before the stop are still recorded
+  (`record` accepts results for calls not yet answered even from a stale step), and a stopped run stays stopped.
+- **Every call gets a result** in what the model is sent (declined, not run), since providers require the
+  pairing. History is trimmed from the oldest question, keeping whole turns (`Options.History` characters).
+- **Tool names** on the wire swap `.` for `_` (`notes_create_v1`); tool results are JSON (`ok`, `changes` or
+  `result`, or `error` with code, message and fields) capped at 16 KB. An action run by an agent is idempotent
+  per thread and call (`id.Derive`), so a redelivered step doesn't repeat it.
+- **Model failures:** rate limits, overloads and network errors are retried (3 attempts, backoff); others end the
+  run as `failed` with a sentence for the person (bad key, unknown model, unreachable) and a Try again button.
+  `Options.MaxSteps` (12) bounds model turns per question.
+- **Streaming:** the runner pushes text every 50 ms into `#draft-<thread>`; the recorded reply replaces it.
+  Pushes aren't stored, so a reconnecting tab just gets the full reply when it's recorded.
+- **MCP** refuses requests with a foreign `Origin` (DNS rebinding), answers notifications with 202 and GET with
+  405, and negotiates the protocol revision (2025-11-25 down to 2024-11-05). Checked with the official
+  Inspector CLI (initialize, `tools/list`, `tools/call` with structured content).
+- **Evals measured locally** with llama.cpp's `llama-server` and the OpenAI adapter: Qwen3 4B (Q4_K_M) passes the
+  three example cases (2–3 steps, 10–24 s each on a laptop); Qwen3 0.6B adds notes but doesn't look up IDs.
+

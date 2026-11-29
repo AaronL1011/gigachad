@@ -1,0 +1,367 @@
+package agent
+
+import (
+	"strconv"
+
+	"github.com/aaronl1011/bootstrap-template/internal/modules/agent/store"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/llm"
+	"github.com/aaronl1011/bootstrap-template/internal/ui"
+)
+
+templ Page(p page) {
+	@ui.Shell(pageTitle(p)) {
+		@ui.Stream(p.Cursor, Channel)
+		<div class="agent">
+			<nav class="agent-side stack" data-gap="xs" aria-label="Conversations">
+				<a class="btn" href={ templ.SafeURL(Path) } data-command="New conversation">New conversation</a>
+				@threadList(p.Threads)
+				<a class="muted agent-connections" href={ templ.SafeURL(ConnectionsPath) }>Connections</a>
+			</nav>
+			<section class="agent-main stack" data-gap="m">
+				if p.Fresh {
+					<div class="stack" data-gap="2xs">
+						<p class="eyebrow">{ p.Name }</p>
+						<h1>What can I help with?</h1>
+						if len(p.Models) == 0 {
+							<p class="notice">No model is connected yet. <a href={ templ.SafeURL(ConnectionsPath) }>Connect one</a>: a local server or a hosted API.</p>
+						}
+					</div>
+				} else {
+					<div class="cluster" data-justify="between">
+						<h1 class="agent-title">{ pageTitle(p) }</h1>
+						if p.View.Thread != nil {
+							@ui.ActionPost("agent.delete_thread.v1", Path, templ.Attributes{"hx-confirm": "Delete this conversation?"}) {
+								<input type="hidden" name="thread_id" value={ p.View.ID.String() }/>
+								<button class="btn ghost" data-command="Delete conversation">Delete</button>
+							}
+						}
+					</div>
+				}
+				<div id={ "thread-" + p.View.ID.String() } class="agent-thread stack" data-gap="s" aria-live="polite">
+					@transcript(p.View)
+				</div>
+				<div id={ "draft-" + p.View.ID.String() } class="agent-msg agent-draft" aria-hidden="true"></div>
+				if p.View.Kind() == KindChat {
+					@composer(p)
+				}
+			</section>
+		</div>
+	}
+}
+
+func pageTitle(p page) string {
+	if p.Fresh || p.View.Thread == nil {
+		return "New conversation"
+	}
+	return p.View.Thread.Title
+}
+
+// composer asks the assistant. A new conversation posts as a plain form, so it
+// lands on the conversation's own page; after that it's an in-place post, and
+// the reply streams in.
+templ composer(p page) {
+	if p.Fresh || p.View.Thread == nil {
+		@ui.ActionPost("agent.ask.v1", Path+"/"+p.View.ID.String(), templ.Attributes{"class": "agent-composer stack", "data-gap": "xs"}) {
+			@composerFields(p)
+		}
+	} else {
+		@ui.ActionForm("agent.ask.v1", templ.Attributes{"class": "agent-composer stack", "data-gap": "xs", "data-reset": true}) {
+			@composerFields(p)
+		}
+	}
+}
+
+templ composerFields(p page) {
+	<input type="hidden" name="thread_id" value={ p.View.ID.String() }/>
+	<label class="visually-hidden" for="agent-text">Message</label>
+	<textarea id="agent-text" class="input" name="text" required maxlength="8000" rows="3" placeholder={ "Ask the " + p.Name + "…" } data-hotkey="/" autofocus?={ p.Fresh }></textarea>
+	<div class="cluster" data-justify="between">
+		if len(p.Models) > 1 {
+			<label class="cluster muted" data-gap="2xs">
+				Model
+				<select class="input" name="endpoint">
+					for _, m := range p.Models {
+						<option value={ m.Name } selected?={ p.View.Thread != nil && p.View.Thread.Endpoint == m.Name }>{ m.Name } · { m.Model }</option>
+					}
+				</select>
+			</label>
+		} else {
+			<span></span>
+		}
+		<button class="btn primary">Send</button>
+	</div>
+}
+
+templ threadList(threads []store.AgentThread) {
+	<ul id="agent-threads" class="agent-threads stack" data-gap="3xs" role="list">
+		for _, t := range threads {
+			<li>
+				<a href={ templ.SafeURL(Path + "/" + t.ID.String()) } data-status={ t.Status }>
+					if t.Status != StatusIdle {
+						<span class="dot" data-on?={ t.Status == StatusRunning } aria-label={ t.Status }></span>
+					}
+					{ t.Title }
+				</a>
+			</li>
+		}
+	</ul>
+}
+
+templ transcript(v threadView) {
+	if v.Thread == nil {
+		<p class="muted agent-empty">It works this app for you, with your rights, and asks first before anything that needs your approval.</p>
+	} else {
+		for _, e := range v.Entries {
+			@entryView(v, e)
+		}
+		@statusLine(v)
+	}
+}
+
+templ entryView(v threadView, e entry) {
+	switch e.Item.Kind {
+		case "ask":
+			<div class="agent-msg agent-ask">{ e.Item.Text }</div>
+		case "reply":
+			if e.Item.Text != "" {
+				<div class="agent-msg agent-reply">{ e.Item.Text }</div>
+			}
+		case "note":
+			<p class={ "agent-note", templ.KV("alert", e.Item.Detail == EndFailed) }>
+				switch e.Item.Detail {
+					case EndStopped:
+						Stopped.
+					default:
+						{ e.Item.Text }
+				}
+			</p>
+	}
+	for _, c := range e.Calls {
+		@callView(v, c)
+	}
+}
+
+templ callView(v threadView, c call) {
+	if c.View != nil {
+		<div class="agent-view card">
+			@c.View
+		</div>
+	} else if c.State == CallProposed {
+		<div class="agent-proposal card stack" data-gap="xs">
+			<p>
+				<strong>
+					if c.Via != "" {
+						{ c.Via } wants to:
+					} else {
+						Approve this?
+					}
+				</strong>
+				{ c.Label }
+			</p>
+			<pre class="agent-json">{ c.Args }</pre>
+			<div class="cluster">
+				@ui.ActionForm("agent.decide.v1", templ.Attributes{}) {
+					<input type="hidden" name="thread_id" value={ v.ID.String() }/>
+					<input type="hidden" name="call_id" value={ c.ID }/>
+					<button class="btn primary" name="approve" value="true">Approve</button>
+					<button class="btn" name="approve" value="false">Decline</button>
+				}
+			</div>
+		</div>
+	} else {
+		<details class="agent-call" data-state={ c.State }>
+			<summary>
+				<span class="agent-call-state">{ callState(c.State) }</span>
+				{ c.Label }
+				if c.Via != "" {
+					<span class="muted">· { c.Via }</span>
+				}
+			</summary>
+			<pre class="agent-json">{ c.Args }</pre>
+			if c.Result != "" {
+				<pre class="agent-json">{ c.Result }</pre>
+			}
+		</details>
+	}
+}
+
+func callState(s string) string {
+	switch s {
+	case CallDone:
+		return "✓"
+	case CallFailed:
+		return "✕"
+	case CallDeclined:
+		return "Declined:"
+	case CallApproved:
+		return "Approved:"
+	}
+	return "…"
+}
+
+templ statusLine(v threadView) {
+	switch v.Status() {
+		case StatusRunning:
+			<div class="cluster agent-status" data-justify="between">
+				<span class="muted agent-working">Working…</span>
+				@ui.ActionForm("agent.stop.v1", templ.Attributes{}) {
+					<input type="hidden" name="thread_id" value={ v.ID.String() }/>
+					<button class="btn ghost" data-command="Stop the assistant">Stop</button>
+				}
+			</div>
+		case StatusWaiting:
+			<p class="muted agent-status">
+				if v.Kind() == KindChat {
+					Waiting for your decision. Asking something else declines what's waiting.
+				} else {
+					Waiting for your decision.
+				}
+			</p>
+		case StatusFailed:
+			<div class="cluster agent-status">
+				@ui.ActionForm("agent.retry.v1", templ.Attributes{}) {
+					<input type="hidden" name="thread_id" value={ v.ID.String() }/>
+					<button class="btn">Try again</button>
+				}
+			</div>
+	}
+}
+
+// refreshed is the stream partial after a thread event: its transcript and the
+// list of conversations. settled clears the streamed draft, which the recorded
+// reply replaces.
+templ refreshed(v threadView, threads []store.AgentThread, settled bool) {
+	<hx-partial hx-target={ "#thread-" + v.ID.String() } hx-swap="innerMorph">
+		if v.Thread == nil {
+			<p class="muted">This conversation was deleted.</p>
+		} else {
+			@transcript(v)
+		}
+	</hx-partial>
+	if settled {
+		<hx-partial hx-target={ "#draft-" + v.ID.String() } hx-swap="innerHTML"></hx-partial>
+	}
+	<hx-partial hx-target="#agent-threads" hx-swap="outerMorph">
+		@threadList(threads)
+	</hx-partial>
+}
+
+// Pushed while the model writes: not events, so a tab that misses some gets the
+// whole reply when it's recorded.
+templ draftText(thread, text string) {
+	<hx-partial hx-target={ "#draft-" + thread } hx-swap="beforeend">{ text }</hx-partial>
+}
+
+templ draftReset(thread string) {
+	<hx-partial hx-target={ "#draft-" + thread } hx-swap="innerHTML"></hx-partial>
+}
+
+templ connectionsPage(c connections) {
+	@ui.Shell("Agent connections") {
+		<section class="stack" data-gap="l">
+			<div class="stack" data-gap="2xs">
+				<p class="eyebrow"><a href={ templ.SafeURL(Path) }>{ c.Name }</a></p>
+				<h1>Connections</h1>
+				<p class="lede prose">Connect models for the { c.Name } to think with, and connect your own agents to work in this app as you.</p>
+			</div>
+			<div class="stack card" data-gap="s">
+				<h2>Models</h2>
+				if len(c.Models) == 0 {
+					<p class="muted">None yet.</p>
+				} else {
+					<ul class="rows stack" data-gap="2xs" role="list">
+						for i, m := range c.Models {
+							<li class="cluster" data-justify="between">
+								<span><strong>{ m.Name }</strong> <span class="muted">· { m.Label() }</span></span>
+								<span class="cluster" data-gap="2xs">
+									if i == 0 {
+										<span class="badge">Default</span>
+									}
+									if m.Local() {
+										<span class="badge">Local</span>
+									}
+								</span>
+							</li>
+						}
+					</ul>
+				}
+				<details>
+					<summary>Connect a model</summary>
+					<div class="stack prose" data-gap="xs">
+						<p>Models are set in the server's environment. Any server that speaks the OpenAI or Anthropic API works, local or hosted:</p>
+						<pre class="agent-json">{ envExample }</pre>
+						<p class="muted">Presets: { presets() }. Name more with APP_LLM_ENDPOINTS=fast,local and APP_LLM_FAST_URL, APP_LLM_FAST_MODEL, …</p>
+					</div>
+				</details>
+			</div>
+			<div class="stack card" data-gap="s">
+				<h2>Your agents</h2>
+				<p class="prose">
+					Any MCP client (Claude, Cursor, an agent SDK, a script) can use this app's tools as you, with your rights. What needs your approval
+					waits for you in the { c.Name }'s conversations.
+				</p>
+				if c.Created != nil {
+					<div class="notice stack" data-gap="xs" role="status">
+						<p><strong>Key for { c.Created.Name } created.</strong> Copy it now: it isn't shown again.</p>
+						<pre class="agent-json agent-secret">{ c.Created.Secret }</pre>
+						<p>For example, in an MCP client's settings:</p>
+						<pre class="agent-json">{ mcpExample(c.MCPURL, c.Created.Secret) }</pre>
+					</div>
+				}
+				if len(c.Keys) > 0 {
+					<ul class="rows stack" data-gap="2xs" role="list">
+						for _, k := range c.Keys {
+							<li class="cluster" data-justify="between">
+								<span><strong>{ k.Name }</strong> <span class="muted">· { k.Prefix }… · { accessLabel(k.Access) }</span></span>
+								@ui.ActionPost("agent.revoke_key.v1", ConnectionsPath, templ.Attributes{"hx-confirm": "Disconnect " + k.Name + "? Its key stops working at once."}) {
+									<input type="hidden" name="key_id" value={ k.ID.String() }/>
+									<button class="btn ghost">Disconnect</button>
+								}
+							</li>
+						}
+					</ul>
+				}
+				<form class="stack" data-gap="xs" method="post" action={ templ.SafeURL(ConnectionsPath + "/keys") }>
+					<div class="cluster">
+						<label class="visually-hidden" for="key-name">Agent name</label>
+						<input id="key-name" class="input grow" name="name" required maxlength="60" placeholder="e.g. Claude on my laptop" autocomplete="off"/>
+						<label class="visually-hidden" for="key-access">Access</label>
+						<select id="key-access" class="input" name="access">
+							<option value={ AccessWrite }>{ accessLabel(AccessWrite) }</option>
+							<option value={ AccessRead }>{ accessLabel(AccessRead) }</option>
+						</select>
+						<button class="btn primary">Create key</button>
+					</div>
+				</form>
+				<p class="muted">Endpoint: <code>{ c.MCPURL }</code> (MCP over HTTP, key as a Bearer token). { strconv.Itoa(c.Tools) } tools available to you.</p>
+			</div>
+		</section>
+	}
+}
+
+func accessLabel(a string) string {
+	if a == AccessRead {
+		return "can read"
+	}
+	return "can read and change"
+}
+
+const envExample = `# local (Ollama, LM Studio, llama.cpp, vLLM)
+APP_LLM_URL=ollama APP_LLM_MODEL=qwen3:8b
+APP_LLM_URL=http://localhost:8080/v1 APP_LLM_MODEL=any
+
+# hosted
+APP_LLM_URL=openai APP_LLM_MODEL=gpt-5-mini            # OPENAI_API_KEY
+APP_LLM_URL=anthropic APP_LLM_MODEL=claude-sonnet-4-5  # ANTHROPIC_API_KEY
+APP_LLM_URL=openrouter APP_LLM_MODEL=qwen/qwen3-32b    # OPENROUTER_API_KEY`
+
+func presets() string {
+	out := ""
+	for i, p := range llm.Presets() {
+		if i > 0 {
+			out += ", "
+		}
+		out += p
+	}
+	return out
+}

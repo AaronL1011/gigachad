@@ -36,12 +36,20 @@ func (r Role) Valid() bool { return slices.Contains(r.Values(), string(r)) }
 // Writers are the roles allowed to run an action that declares no policy.
 var Writers = []Role{Owner, Admin, Member}
 
+// Readers are every member role: the default for queries.
+var Readers = []Role{Owner, Admin, Member, Viewer}
+
 // Principal is the acting identity for a request.
 type Principal struct {
 	Actor   string // stable user (or agent) identifier; "" for a signed-out visitor
 	Session string // the session behind the request, if any (targeted stream resets)
 	Tenant  string // isolation boundary: data, subjects and streams are scoped to it
 	Role    Role   // role in Tenant; "" when not a member of any tenant
+	// Agent names the software acting for Actor ("" when it's the person
+	// themselves): the in-app assistant, or a connected agent such as an MCP
+	// client. It has the actor's rights, never more, and is recorded on every
+	// event it causes.
+	Agent string
 }
 
 // Authenticated reports whether the principal is a known actor.
@@ -58,6 +66,24 @@ func (p Principal) Scope() string {
 		return ""
 	}
 	return p.Actor + "/" + p.Tenant
+}
+
+// Roles reports actor's current role in tenant ("" if not a member). Long-lived
+// delegations (agent runs, API keys) use it to act with today's rights, not the
+// ones they started with.
+type Roles func(ctx context.Context, actor, tenant string) (Role, error)
+
+// DefaultRoles is the Roles of an app without a tenancy battery: everyone is in
+// the default tenant, the anonymous visitor as its owner (see Anonymous) and
+// signed-in users as members.
+func DefaultRoles(_ context.Context, actor, tenant string) (Role, error) {
+	switch {
+	case actor == "" || tenant != DefaultTenant:
+		return "", nil
+	case actor == "anonymous":
+		return Owner, nil
+	}
+	return Member, nil
 }
 
 // Resolver derives a Principal from a request. A signed-out visitor is the zero

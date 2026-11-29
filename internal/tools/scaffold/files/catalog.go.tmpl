@@ -65,7 +65,9 @@ type [[.Type]]Deleted struct {
 }
 
 func register(c *catalog.Catalog, h *handlers) {
-	// Writers (owners, admins, members) by default; see catalog.Allow.
+	// Writers (owners, admins, members) by default; see catalog.Allow. Add
+	// catalog.Agent(catalog.Direct) or catalog.Agent(catalog.Confirm) to offer an
+	// action to the assistant and connected agents (see internal/app/example).
 	catalog.DefineAction(c, "[[.Name]].create.v1", h.create, catalog.Doc("Create a [[.Item]]"))
 	catalog.DefineAction(c, "[[.Name]].rename.v1", h.rename, catalog.Doc("Rename a [[.Item]]"))
 	catalog.DefineAction(c, "[[.Name]].delete.v1", h.delete, catalog.Doc("Delete a [[.Item]]"),

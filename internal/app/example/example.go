@@ -47,7 +47,7 @@ func Module() kernel.Module {
 		k.DB.Migrations("example", sub)
 
 		reads := store.New(k.DB.R)
-		register(k.Catalog, &handlers{q: reads})
+		register(k.Catalog, &handlers{q: reads}, &queries{q: reads})
 		project(k.Projector)
 		live(k.Stream, reads)
 

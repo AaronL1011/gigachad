@@ -8,7 +8,7 @@ The template ships mechanisms, not product features. Apps are generated from it 
 their copy. The only domain code here is `internal/app/example`, a small deletable notes
 module that exercises everything end to end. Run `make dev`, sign in (the link lands in
 the dev mailbox at `/_dev/mail`), create a workspace, invite a second address and open
-`/example` as both users.
+`/example` as both users. Then open `/assistant` and ask it to work the notes.
 
 ## Quick start
 
@@ -93,6 +93,54 @@ catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Offline(catalog.Upd
   and falls back to the saved copy or `/offline`. Responses marked `no-store` aren't saved,
   and saved pages are dropped on sign-out or a workspace switch.
 
+## Agents
+
+The agent battery (`internal/modules/agent`) gives every app an assistant that uses the
+app the way its UI does, plus a door for agents you bring yourself. Both are configuration,
+not code, and neither knows what the app is about: **tools are the catalog.**
+
+```go
+direct, confirm := catalog.Agent(catalog.Direct), catalog.Agent(catalog.Confirm)
+catalog.DefineAction(c, "notes.create.v1", h.create, direct)      // agents may just do it
+catalog.DefineAction(c, "notes.delete.v1", h.delete, confirm)     // agents may only propose it
+catalog.DefineQuery(c, "notes.find.v1", q.find, direct)           // a read: returns data
+catalog.DefineQuery(c, "notes.show.v1", q.show, direct)           // a view: returns a templ.Component
+```
+
+Anything without `catalog.Agent` is invisible to agents. Each tool's schema and description
+come from the struct (`doc:` tags) and `catalog.Doc`, and calls go through the same
+dispatcher, policies and validation as a form post. An agent acts as a person, with that
+person's role (checked again at every step), and every event it causes is marked with it
+(`Envelope.Agent`, e.g. `assistant` or `mcp:laptop`).
+
+**Bring your own model.** Any endpoint that speaks the OpenAI Chat Completions or Anthropic
+Messages API, local or hosted, set in the environment:
+
+```sh
+APP_LLM_URL=ollama     APP_LLM_MODEL=qwen3:8b                 # local: ollama, lmstudio, vllm, or any URL
+APP_LLM_URL=http://localhost:8080/v1 APP_LLM_MODEL=any        # llama.cpp's llama-server, a gateway, …
+APP_LLM_URL=anthropic  APP_LLM_MODEL=claude-sonnet-4-5        # hosted: + ANTHROPIC_API_KEY
+APP_LLM_URL=openrouter APP_LLM_MODEL=qwen/qwen3-32b           # also openai, gemini, groq, mistral, deepseek, together, xai
+APP_LLM_ENDPOINTS=fast APP_LLM_FAST_URL=groq APP_LLM_FAST_MODEL=…   # more, picked per conversation
+```
+
+`APP_LLM_KEY`, `APP_LLM_API` (`openai`/`anthropic`) and `APP_LLM_HEADERS` cover the rest.
+A mistake fails at boot with a message saying what to set. Another API is one adapter:
+`connect.Register("bedrock", newBedrock)`, then `APP_LLM_API=bedrock`. In dev with nothing
+set, a stand-in model answers (`/tools`, `/<tool> {json}`) so the UI works from the first run.
+
+**Bring your own agent.** Any MCP client (Claude, Cursor, an agent SDK, a script) connects
+to `/mcp` (Streamable HTTP) with a key made on `/assistant/connections`, read-only or
+read-write. Keys are stored hashed and revoked at once. What needs approval is filed as a
+proposal in that key's own conversation, where the person approves or declines it.
+
+**The assistant** (`/assistant`) is event-sourced like everything else. Each step (the
+model's reply, each tool result, proposal and decision) is an event, and a reactor takes the
+next step after each commit. So runs survive restarts, run once per cluster, stream token
+by token to their owner's tabs only (a private channel, `Hub.Push`), and can be stopped,
+retried and audited. Views render inside the conversation with current data. `make eval`
+scores a real model on scenario cases (`agenteval`, beside each module in `eval_test.go`).
+
 ## UI kit
 
 Server-rendered markup plus a few vanilla custom elements, all CSP-strict (no inline
@@ -145,20 +193,23 @@ CSS (`data-write` controls are hidden from viewers).
 | `make test`    | Tests with the race detector |
 | `make e2e`     | Browser tests (`e2e/`, go-rod + local Chrome); `E2E_HEADFUL=1` to watch, `E2E_SHOTS=dir` for screenshots |
 | `make new name=x` | Scaffold a module |
+| `make eval`    | Score the configured model (`APP_LLM_*`) on the agent evals |
 | `make budget`  | Build, boot and measure against the budgets below. Fails if any is over |
 | `make build`   | Static, CGO-free binary with embedded, precompressed assets → `bin/app` |
 | `make ci`      | `check` + `test` + `budget` + `e2e` |
 
 ## Budgets (enforced)
 
-| Budget | Limit | M4 actual |
+| Budget | Limit | M5 actual |
 |--------|-------|-----------|
 | JS, first route (gzip) | 30 KB | 25.9 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys + offline) |
-| CSS, first route (gzip) | 10 KB | 4.3 KB |
+| CSS, first route (gzip) | 10 KB | 4.6 KB |
 | HTML, first route (gzip) | 14 KB | 1.6 KB |
-| Binary | 30 MB | 23.8 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
-| Cold start → ready | 50 ms | ~28 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
+| Binary | 30 MB | 24.4 MB (embedded NATS JetStream + pure-Go SQLite + WebAuthn) |
+| Cold start → ready | 50 ms | ~22–35 ms (incl. JetStream boot, KV buckets, migrations, catch-up) |
 | HTML p99 (local) | 10 ms | 0.3–0.5 ms |
+
+The assistant adds no JavaScript: its UI is server-rendered and streamed.
 
 The service worker (`sw.js`, 1.6 KB gzip) loads after the page and isn't counted.
 
@@ -175,8 +226,9 @@ e2e/               browser tests: e2e.Start, Member/SignIn/Join/Visitor pages, O
 internal/platform  kernel, config, httpx, assets, devreload
                    catalog, action, eventlog, bus, db, projection, reactor, stream, codegen,
                    id, identity, limit, mail, presence, rank, hlc
+                   llm (provider interface, endpoints, router; openai, anthropic, fake, connect)
                    kerneltest (end-to-end harness for module tests)
-internal/modules   batteries: auth, email, ratelimit, tenancy (one folder each, removable)
+internal/modules   batteries: auth, email, ratelimit, tenancy, agent (one folder each, removable)
 internal/ui        page shell and shared templ components
 internal/app       app.go (the module list) and feature modules (one folder each)
 web/               styles (layered vanilla CSS), components (TS custom elements: toasts, palette,
@@ -193,7 +245,9 @@ All configuration comes from the environment (see `.env.example`): `APP_ENV`, `A
 
 Batteries: `APP_NAME`, `APP_SESSION_TTL` (auth); `APP_SMTP_URL`, `APP_MAIL_FROM` (email;
 without SMTP, dev and test capture mail at `/_dev/mail`); `APP_RATELIMIT`,
-`APP_RATELIMIT_POST`, `APP_CLIENT_IP_HEADER` (ratelimit). Passkeys need a domain
+`APP_RATELIMIT_POST`, `APP_CLIENT_IP_HEADER` (ratelimit); `APP_LLM_*` (models, see
+Agents), `APP_AGENT_NAME`, `APP_AGENT_INSTRUCTIONS`, `APP_AGENT_MAX_STEPS`,
+`APP_AGENT_TIMEOUT` (agent). Passkeys need a domain
 (`localhost` works); on a bare IP only magic links are offered.
 
 ## License

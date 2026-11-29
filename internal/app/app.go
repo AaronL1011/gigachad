@@ -8,6 +8,7 @@ package app
 import (
 	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/app/home"
+	"github.com/aaronl1011/bootstrap-template/internal/modules/agent"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/auth"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/email"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/ratelimit"
@@ -23,6 +24,7 @@ func Modules() []kernel.Module {
 		ratelimit.Module(), // Limiter: per-IP and per-action limits
 		auth.Module(),      // Identify: passkeys and magic links
 		tenancy.Module(),   // Scope: workspaces, roles and invites
+		agent.Module(),     // an assistant on any model, and MCP for your own agents
 
 		// Features.
 		home.Module(),

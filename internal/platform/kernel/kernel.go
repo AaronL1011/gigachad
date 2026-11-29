@@ -14,7 +14,8 @@
 // Removing a feature means deleting its line in internal/app/app.go and its folder.
 //
 // Batteries plug into ports: fields with working defaults that a battery replaces
-// during Register (Identify, Scope, Users, Mailer, Limiter, SignInPath, NoTenantPath).
+// during Register (Identify, Scope, Roles, Users, Mailer, Limiter, SignInPath,
+// NoTenantPath), or add to (Models, which New fills from APP_LLM_* settings).
 // Code that needs a capability reads the port when it runs, never at registration,
 // so module order doesn't matter and removing a battery falls back to the default.
 package kernel
@@ -51,6 +52,8 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/llm"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/llm/connect"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/mail"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/presence"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
@@ -101,11 +104,13 @@ type Kernel struct {
 	// Ports (see the package doc).
 	Identify     identity.Resolver  // who is asking; default: everyone is one anonymous owner
 	Scope        Scoper             // which tenant and role a signed-in actor acts in (nil = as identified)
+	Roles        identity.Roles     // an actor's current role in a tenant, outside a request; default: identity.DefaultRoles
 	Users        identity.Directory // who an actor is; default: known only by ID
 	Mailer       mail.Mailer        // default: logs and drops
 	Limiter      limit.Limiter      // default: unlimited
 	SignInPath   string             // where signed-out visitors go ("" = answer 401)
 	NoTenantPath string             // where users without a tenant go ("" = answer 403)
+	Models       *llm.Router        // language models by endpoint name, from APP_LLM_* (llm.FromEnv); empty = ErrNoModel
 
 	// Available after Start.
 	Bus    *bus.Bus
@@ -276,13 +281,18 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 		Log:      newLogger(cfg),
 		BootID:   fmt.Sprintf("%x", time.Now().UnixNano()),
 		Identify: identity.Anonymous,
+		Roles:    identity.DefaultRoles,
 		Users:    identity.Nobody{},
+		Models:   llm.NewRouter(),
 		Limiter:  limit.Unlimited{},
 		mux:      http.NewServeMux(),
 		draining: make(chan struct{}),
 	}
 	slog.SetDefault(k.Log)
 	k.Mailer = mail.Log{Logger: k.Log}
+	if err := connect.Env(k.Models, cfg.Get); err != nil {
+		return nil, err // a misconfigured model fails at boot, not on first use
+	}
 
 	database, err := db.Open(filepath.Join(cfg.DataDir, "app.db"))
 	if err != nil {

@@ -38,7 +38,7 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 			return
 		}
 		q := r.URL.Query()
-		s := sub{tenant: who.Tenant, channels: parseChannels(q["ch"]), json: q.Get("json") == "1"}
+		s := sub{tenant: who.Tenant, actor: who.Actor, channels: parseChannels(q["ch"]), private: h.private, json: q.Get("json") == "1"}
 		if len(s.channels) == 0 {
 			http.Error(w, "no channels (?ch=…)", http.StatusBadRequest)
 			return
@@ -84,7 +84,7 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 			return
 		}
 
-		c, untrack := h.track(who)
+		c, untrack := h.track(who, s.channels)
 		defer untrack()
 		if h.OnOpen != nil {
 			h.OnOpen(r.Context(), who)
@@ -166,6 +166,11 @@ func (h *Hub) Handler(draining <-chan struct{}, resolve identity.Resolver) http.
 				} else {
 					buf.WriteString(": ping\n\n")
 				}
+				if flush() != nil {
+					return
+				}
+			case b := <-c.push:
+				buf.Write(b)
 				if flush() != nil {
 					return
 				}

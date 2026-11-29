@@ -71,6 +71,7 @@ func Module() kernel.Module {
 		reactor.On(k.Reactors, "tenancy-invite-mail", t.mailInvite)
 
 		k.Scope = t.scope
+		k.Roles = t.role
 		k.NoTenantPath = WorkspacesPath
 		k.AddHeader(50, switcher(t))
 		k.AddCommand(ui.Command{Label: "Workspace settings", Href: SettingsPath, Group: "Go to", Keywords: "members invite roles",
@@ -111,6 +112,19 @@ func (t *tenancy) scope(r *http.Request, p identity.Principal) (identity.Princip
 	}
 	p.Tenant, p.Role = ms[0].ID.String(), ms[0].Role
 	return p, nil
+}
+
+// role is actor's current role in tenant, "" if they aren't a member.
+func (t *tenancy) role(ctx context.Context, actor, tenant string) (identity.Role, error) {
+	tid, err := id.Parse(tenant)
+	if err != nil {
+		return "", nil //nolint:nilerr // not a workspace ID (the default tenant): nobody's a member
+	}
+	role, err := t.q.GetMember(ctx, store.GetMemberParams{TenantID: tid, Actor: actor})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return role, err
 }
 
 func (t *tenancy) cookieName() string {

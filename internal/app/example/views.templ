@@ -114,3 +114,21 @@ templ History(entries []entry) {
 templ removed(noteID string) {
 	<hx-partial hx-target={ "#" + rowID(noteID) } hx-swap="delete"></hx-partial>
 }
+
+// notesView is the notes.show.v1 view: a read-only list, linking to the notes.
+templ notesView(notes []store.ListNotesRow) {
+	if len(notes) == 0 {
+		<p class="muted">No notes match.</p>
+	} else {
+		<ul class="rows stack" data-gap="2xs" role="list">
+			for _, n := range notes {
+				<li class="cluster">
+					if n.Done {
+						<span aria-label="Done">✓</span>
+					}
+					<a href={ templ.SafeURL("/example#" + rowID(n.ID.String())) }>{ n.Title }</a>
+				</li>
+			}
+		</ul>
+	}
+}

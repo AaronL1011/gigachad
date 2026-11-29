@@ -40,6 +40,7 @@ const (
 	hdrAction  = "Ev-Action"
 	hdrActor   = "Ev-Actor"
 	hdrClock   = "Ev-Clock"
+	hdrAgent   = "Ev-Agent"
 )
 
 var (
@@ -134,6 +135,9 @@ func (l *Log) Append(ctx context.Context, c *catalog.Cmd) ([]catalog.Envelope, e
 		if c.Clock != "" {
 			m.Header.Set(hdrClock, c.Clock)
 		}
+		if c.Agent != "" {
+			m.Header.Set(hdrAgent, c.Agent)
+		}
 		if i == 0 {
 			m.Header.Set(jetstream.MsgIDHeader, c.ActionID.String())
 		}
@@ -146,7 +150,7 @@ func (l *Log) Append(ctx context.Context, c *catalog.Cmd) ([]catalog.Envelope, e
 		}
 		msgs[i] = m
 		envs[i] = catalog.Envelope{
-			Meta: catalog.Meta{ID: evID, Name: p.Name, Tenant: c.Tenant, Aggregate: p.Aggregate, Actor: c.Actor, Action: c.ActionID, Clock: c.Clock},
+			Meta: catalog.Meta{ID: evID, Name: p.Name, Tenant: c.Tenant, Aggregate: p.Aggregate, Actor: c.Actor, Agent: c.Agent, Action: c.ActionID, Clock: c.Clock},
 			Data: data,
 		}
 	}
@@ -300,7 +304,7 @@ func parse(subject string, h nats.Header, data []byte, seq uint64, ts time.Time)
 	return catalog.Envelope{
 		Meta: catalog.Meta{
 			Seq: seq, ID: evID, Name: parts[3], Tenant: parts[1], Aggregate: agg,
-			Actor: h.Get(hdrActor), Action: act, Time: ts.UTC(), Clock: h.Get(hdrClock),
+			Actor: h.Get(hdrActor), Agent: h.Get(hdrAgent), Action: act, Time: ts.UTC(), Clock: h.Get(hdrClock),
 		},
 		Data: json.RawMessage(data),
 	}, nil

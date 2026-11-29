@@ -36,10 +36,28 @@ const MaxDeliver = 8
 var backoff = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 
 type reg struct {
-	name string
-	typ  reflect.Type
-	fn   func(context.Context, catalog.Envelope) error
+	name    string
+	typ     reflect.Type
+	fn      func(context.Context, catalog.Envelope) error
+	timeout time.Duration
+	workers int
 }
+
+// Option tunes a reactor.
+type Option func(*reg)
+
+// Timeout bounds one handler run (default 50 s). Longer runs are fine: while a
+// handler works, its event is kept from redelivery, until the node running it
+// stops (then another node takes it).
+func Timeout(d time.Duration) Option { return func(r *reg) { r.timeout = d } }
+
+// Concurrency lets a node run up to n of the reactor's events at once (default 1:
+// one at a time, in order). Use it for slow, independent work such as calling a
+// model; ordering between events is then up to the handler.
+func Concurrency(n int) Option { return func(r *reg) { r.workers = max(n, 1) } }
+
+// heartbeat is how often a running handler tells JetStream it's still working.
+const heartbeat = 20 * time.Second
 
 // Set holds every reactor.
 type Set struct {
@@ -59,7 +77,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // On registers a reactor for events of type E. name identifies its durable consumer:
 // keep it stable, because renaming it starts a fresh reactor that sees only new events.
-func On[E any](s *Set, name string, fn func(ctx context.Context, e catalog.Event[E]) error) {
+func On[E any](s *Set, name string, fn func(ctx context.Context, e catalog.Event[E]) error, opts ...Option) {
 	if !nameRe.MatchString(name) {
 		panic(fmt.Sprintf("reactor: invalid name %q (lower-case letters, digits, - and _)", name))
 	}
@@ -67,7 +85,7 @@ func On[E any](s *Set, name string, fn func(ctx context.Context, e catalog.Event
 		panic(fmt.Sprintf("reactor: %q registered twice", name))
 	}
 	s.seen[name] = true
-	s.regs = append(s.regs, reg{
+	r := reg{
 		name: name,
 		typ:  reflect.TypeFor[E](),
 		fn: func(ctx context.Context, env catalog.Envelope) error {
@@ -77,7 +95,13 @@ func On[E any](s *Set, name string, fn func(ctx context.Context, e catalog.Event
 			}
 			return fn(ctx, e)
 		},
-	})
+		timeout: 50 * time.Second,
+		workers: 1,
+	}
+	for _, o := range opts {
+		o(&r)
+	}
+	s.regs = append(s.regs, r)
 }
 
 // Start creates (or resumes) each reactor's consumer and begins handling.
@@ -96,12 +120,23 @@ func (s *Set) Start(ctx context.Context, el *eventlog.Log) error {
 			AckPolicy:     jetstream.AckExplicitPolicy,
 			AckWait:       time.Minute,
 			MaxDeliver:    MaxDeliver,
-			MaxAckPending: 64,
+			MaxAckPending: max(64, 2*r.workers),
 		})
 		if err != nil {
 			return fmt.Errorf("reactor %s: consumer: %w", r.name, err)
 		}
-		cc, err := cons.Consume(func(m jetstream.Msg) { s.handle(ctx, r, m) })
+		slots := make(chan struct{}, r.workers)
+		cc, err := cons.Consume(func(m jetstream.Msg) {
+			if r.workers == 1 {
+				s.handle(ctx, r, m)
+				return
+			}
+			slots <- struct{}{} // backpressure: the next message waits for a free slot
+			go func() {
+				defer func() { <-slots }()
+				s.handle(ctx, r, m)
+			}()
+		})
 		if err != nil {
 			return fmt.Errorf("reactor %s: consume: %w", r.name, err)
 		}
@@ -126,8 +161,10 @@ func (s *Set) handle(ctx context.Context, r reg, m jetstream.Msg) {
 	err = s.proj.WaitFor(wctx, env.Seq)
 	cancel()
 	if err == nil {
-		hctx, cancel := context.WithTimeout(ctx, 50*time.Second) // under AckWait
+		hctx, cancel := context.WithTimeout(ctx, r.timeout)
+		stop := keepAlive(m)
 		err = safely(func() error { return r.fn(hctx, env) })
+		stop()
 		cancel()
 	}
 	if err == nil {
@@ -146,6 +183,24 @@ func (s *Set) handle(ctx context.Context, r reg, m jetstream.Msg) {
 	delay := backoff[min(attempt-1, len(backoff)-1)]
 	s.log.Warn("reactor failed, retrying", "reactor", r.name, "event", env.Name, "seq", env.Seq, "attempt", attempt, "in", delay, "err", err)
 	_ = m.NakWithDelay(delay)
+}
+
+// keepAlive holds off redelivery while a handler runs past part of AckWait.
+func keepAlive(m jetstream.Msg) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(heartbeat)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				_ = m.InProgress()
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func safely(fn func() error) (err error) {

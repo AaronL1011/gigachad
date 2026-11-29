@@ -228,3 +228,23 @@ func sleep(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	}
 }
+
+// Query answers a catalog query (catalog.DefineQuery) as who, from a JSON payload.
+// Queries change nothing, so there's no idempotency, log or waiting involved.
+func (d *Dispatcher) Query(ctx context.Context, who identity.Principal, name string, payload []byte) (any, error) {
+	def, ok := d.cat.LookupQuery(name)
+	if !ok {
+		return nil, catalog.NotFound("unknown query " + name)
+	}
+	if err := def.Authorize(who); err != nil {
+		return nil, err
+	}
+	if err := identity.ValidTenant(who.Tenant); err != nil {
+		return nil, catalog.Forbidden("no tenant")
+	}
+	v, err := def.Decode(payload)
+	if err != nil {
+		return nil, err
+	}
+	return def.Run(ctx, who, v)
+}

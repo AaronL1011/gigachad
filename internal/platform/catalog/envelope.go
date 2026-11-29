@@ -16,6 +16,7 @@ type Meta struct {
 	Tenant    string    `json:"tenant"`    // isolation boundary
 	Aggregate id.ID     `json:"aggregate"` // the entity this event belongs to
 	Actor     string    `json:"actor,omitempty"`
+	Agent     string    `json:"agent,omitempty"` // the software that acted for Actor, if any (identity.Principal.Agent)
 	Action    id.ID     `json:"action"`          // causation: the action that produced it
 	Time      time.Time `json:"time"`            // when it was committed
 	Clock     string    `json:"clock,omitempty"` // when it was decided, as an hlc.Timestamp (last-writer-wins)

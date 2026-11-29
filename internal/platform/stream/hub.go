@@ -18,6 +18,11 @@
 //	stream.On(k.Stream, "notes", func(ctx context.Context, e catalog.Event[NoteCreated]) templ.Component {
 //	    return noteAppended(e.Data) // e.g. <hx-partial hx-target="#notes" hx-swap="beforeend">…
 //	})
+//
+// A private channel (Private) carries each event only to its actor's own streams,
+// for things like a person's conversation with an assistant. Push sends
+// ephemeral partials (progress, typing, streamed text) that aren't events: they
+// aren't stored or replayed, and a tab that isn't connected misses them.
 package stream
 
 import (
@@ -27,6 +32,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,6 +64,7 @@ type renderReg struct {
 type frame struct {
 	seq    uint64
 	tenant string
+	actor  string // who caused it (private channels deliver only to them)
 	name   string
 	html   map[string][]byte // channel → SSE "data:" lines
 	json   []byte            // SSE "data:" line with the envelope JSON
@@ -78,6 +85,7 @@ type Hub struct {
 	regs      []renderReg
 	renderers map[string][]renderReg // event name → renderers
 	channels  map[string]bool
+	private   map[string]bool
 
 	inMu    sync.Mutex
 	inbox   [][]catalog.Envelope
@@ -101,6 +109,7 @@ func New(c *catalog.Catalog, p *projection.Projector, log *slog.Logger) *Hub {
 		cat: c, proj: p, log: log.With("component", "stream"),
 		BaseContext: context.Background,
 		channels:    map[string]bool{},
+		private:     map[string]bool{},
 		conns:       map[*conn]struct{}{},
 		inReady:     make(chan struct{}, 1),
 		changed:     make(chan struct{}),
@@ -130,6 +139,14 @@ func On[E any](h *Hub, channel string, fn func(ctx context.Context, e catalog.Ev
 	})
 }
 
+// Private declares a channel whose events reach only their actor's streams (the
+// event's Meta.Actor), in that actor's tenant. Partials on it may show things
+// only that person should see.
+func (h *Hub) Private(name string) {
+	h.channels[name] = true
+	h.private[name] = true
+}
+
 // HasChannel reports whether a channel is declared.
 func (h *Hub) HasChannel(name string) bool { return h.channels[name] }
 
@@ -147,8 +164,17 @@ func (h *Hub) Start(ctx context.Context, el *eventlog.Log, nc *nats.Conn) error 
 		if err != nil {
 			return fmt.Errorf("stream: reset subscription: %w", err)
 		}
+		psub, err := nc.Subscribe(pushSubject, func(m *nats.Msg) {
+			var p push
+			if json.Unmarshal(m.Data, &p) == nil {
+				h.pushLocal(p)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("stream: push subscription: %w", err)
+		}
 		h.nc = nc
-		go func() { <-ctx.Done(); _ = sub.Unsubscribe() }()
+		go func() { <-ctx.Done(); _ = sub.Unsubscribe(); _ = psub.Unsubscribe() }()
 	}
 	h.renderers = map[string][]renderReg{}
 	for _, r := range h.regs {
@@ -162,8 +188,12 @@ func (h *Hub) Start(ctx context.Context, el *eventlog.Log, nc *nats.Conn) error 
 	return nil
 }
 
-// resetSubject carries cluster-wide resets (core NATS, not the event log).
-const resetSubject = "app.stream.reset"
+// resetSubject and pushSubject carry cluster-wide resets and pushes (core NATS,
+// not the event log).
+const (
+	resetSubject = "app.stream.reset"
+	pushSubject  = "app.stream.push"
+)
 
 // Selector picks connections by principal. Empty fields match anything, but at least
 // one must be set.
@@ -184,9 +214,11 @@ func (s Selector) matches(p identity.Principal) bool {
 
 // conn is one open stream.
 type conn struct {
-	who   identity.Principal
-	once  sync.Once
-	reset chan struct{}
+	who      identity.Principal
+	channels []string
+	once     sync.Once
+	reset    chan struct{}
+	push     chan []byte // encoded SSE messages (Push)
 }
 
 func (c *conn) kick() { c.once.Do(func() { close(c.reset) }) }
@@ -214,8 +246,8 @@ func (h *Hub) ResetLocal(sel Selector) {
 	}
 }
 
-func (h *Hub) track(who identity.Principal) (*conn, func()) {
-	c := &conn{who: who, reset: make(chan struct{})}
+func (h *Hub) track(who identity.Principal, channels []string) (*conn, func()) {
+	c := &conn{who: who, channels: channels, reset: make(chan struct{}), push: make(chan []byte, 256)}
 	h.connMu.Lock()
 	h.conns[c] = struct{}{}
 	h.connMu.Unlock()
@@ -223,6 +255,58 @@ func (h *Hub) track(who identity.Principal) (*conn, func()) {
 		h.connMu.Lock()
 		delete(h.conns, c)
 		h.connMu.Unlock()
+	}
+}
+
+// push is one ephemeral partial on its way to matching connections.
+type push struct {
+	Sel     Selector `json:"sel"`
+	Channel string   `json:"ch"`
+	Data    []byte   `json:"data"` // SSE data lines
+}
+
+// Push renders c once and sends it to the open streams on channel that sel
+// matches, on every node. It isn't an event: it has no sequence, isn't kept for
+// reconnects and may be dropped by a slow client, so use it for things a later
+// event supersedes (streamed text, progress). sel must name a tenant, and an
+// actor too on a private channel.
+func (h *Hub) Push(ctx context.Context, sel Selector, channel string, c templ.Component) error {
+	switch {
+	case !h.channels[channel]:
+		return fmt.Errorf("stream: push to undeclared channel %q", channel)
+	case sel.Tenant == "":
+		return fmt.Errorf("stream: push needs a tenant")
+	case h.private[channel] && sel.Actor == "":
+		return fmt.Errorf("stream: push to private channel %q needs an actor", channel)
+	}
+	var buf bytes.Buffer
+	if err := c.Render(h.BaseContext(), &buf); err != nil {
+		return err
+	}
+	p := push{Sel: sel, Channel: channel, Data: dataLines(buf.Bytes())}
+	if h.nc == nil {
+		h.pushLocal(p)
+		return nil
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return h.nc.Publish(pushSubject, b) // every node, this one included, delivers it
+}
+
+func (h *Hub) pushLocal(p push) {
+	msg := append(slices.Clip(p.Data), '\n')
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	for c := range h.conns {
+		if !p.Sel.matches(c.who) || !slices.Contains(c.channels, p.Channel) {
+			continue
+		}
+		select {
+		case c.push <- msg:
+		default: // a client this far behind gets the next event instead
+		}
 	}
 }
 
@@ -308,7 +392,7 @@ func (h *Hub) render(ctx context.Context, env catalog.Envelope) *frame {
 	if len(regs) == 0 {
 		return nil
 	}
-	f := &frame{seq: env.Seq, tenant: env.Tenant, name: env.Name, html: map[string][]byte{}}
+	f := &frame{seq: env.Seq, tenant: env.Tenant, actor: env.Actor, name: env.Name, html: map[string][]byte{}}
 	rctx := h.BaseContext()
 	for _, r := range regs {
 		c, err := r.fn(rctx, env)
@@ -342,10 +426,12 @@ func dataLines(b []byte) []byte {
 	return out.Bytes()
 }
 
-// sub is one connection's view: which tenant and channels, and whether it wants JSON.
+// sub is one connection's view: whose, which channels, and whether it wants JSON.
 type sub struct {
 	tenant   string
+	actor    string
 	channels []string
+	private  map[string]bool
 	json     bool
 }
 
@@ -389,11 +475,17 @@ func (h *Hub) since(cursor uint64, s sub) ([]*frame, uint64, position, <-chan st
 
 func (s sub) wants(f *frame) bool {
 	for _, ch := range s.channels {
-		if _, ok := f.html[ch]; ok {
+		if s.sees(f, ch) {
 			return true
 		}
 	}
 	return false
+}
+
+// sees reports whether f carries channel ch for this connection.
+func (s sub) sees(f *frame, ch string) bool {
+	_, ok := f.html[ch]
+	return ok && (!s.private[ch] || (f.actor != "" && f.actor == s.actor))
 }
 
 // encode writes a frame as SSE messages for s.
@@ -401,7 +493,7 @@ func (s sub) encode(w *bytes.Buffer, f *frame) {
 	id := fmt.Sprintf("id: %d\n", f.seq)
 	var html bool
 	for _, ch := range s.channels {
-		if d, ok := f.html[ch]; ok && len(d) > 0 {
+		if d := f.html[ch]; s.sees(f, ch) && len(d) > 0 {
 			if !html {
 				w.WriteString(id)
 				html = true

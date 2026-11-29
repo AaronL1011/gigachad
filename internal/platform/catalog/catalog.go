@@ -13,6 +13,13 @@
 //	catalog.DefineAction(c, "tenancy.invite.v1", invite, catalog.Allow(identity.Owner, identity.Admin))
 //	catalog.DefineAction(c, "auth.register.v1", register, catalog.Internal())
 //	catalog.DefineAction(c, "notes.create.v1", create, catalog.RateLimit(60, time.Minute))
+//
+// Agents (the in-app assistant, or any agent connected over MCP) see only what is
+// marked for them, and act with the rights of the person they act for:
+//
+//	catalog.DefineAction(c, "notes.create.v1", create, catalog.Agent(catalog.Direct))
+//	catalog.DefineAction(c, "notes.delete.v1", del, catalog.Agent(catalog.Confirm))
+//	catalog.DefineQuery(c, "notes.list.v1", list, catalog.Agent(catalog.Direct))
 package catalog
 
 import (
@@ -60,6 +67,8 @@ type ActionDef struct {
 	// Offline, if set, lets clients queue the action while offline and show its
 	// effect at once (see Offline).
 	Offline *OfflineOp
+	// Agent says whether agents may run the action, and how (see Agent).
+	Agent Autonomy
 
 	decode func([]byte) (any, error)
 	check  func(any) (any, error)
@@ -111,6 +120,7 @@ type options struct {
 	limit    *limit.Rate
 	success  string
 	offline  *OfflineOp
+	agent    Autonomy
 }
 
 // Doc attaches a human (and agent) readable description.
@@ -176,10 +186,11 @@ func Move(collection, id, after string) OfflineOp {
 	return OfflineOp{Collection: collection, Kind: OfflineMove, ID: id, After: after}
 }
 
-// Catalog holds every registered action and event.
+// Catalog holds every registered action, query and event.
 type Catalog struct {
 	mu       sync.RWMutex
 	actions  map[string]*ActionDef
+	queries  map[string]*QueryDef
 	events   map[string]*EventDef
 	byType   map[reflect.Type]*EventDef
 	byAction map[reflect.Type]*ActionDef
@@ -188,7 +199,7 @@ type Catalog struct {
 // New returns an empty catalog.
 func New() *Catalog {
 	return &Catalog{
-		actions: map[string]*ActionDef{}, events: map[string]*EventDef{},
+		actions: map[string]*ActionDef{}, queries: map[string]*QueryDef{}, events: map[string]*EventDef{},
 		byType: map[reflect.Type]*EventDef{}, byAction: map[reflect.Type]*ActionDef{},
 	}
 }
@@ -209,9 +220,10 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 	if o.offline != nil {
 		mustOffline(t, name, *o.offline)
 	}
+	mustAgent(name, o)
 	def := &ActionDef{
 		Name: name, Doc: o.doc, Type: t, Roles: roles, Internal: o.internal, Limit: o.limit, Success: o.success,
-		Offline: o.offline,
+		Offline: o.offline, Agent: o.agent,
 		check: func(v any) (any, error) {
 			a, ok := v.(A)
 			if !ok {
@@ -238,6 +250,9 @@ func DefineAction[A any](c *Catalog, name string, h Handler[A], opts ...Option) 
 	defer c.mu.Unlock()
 	if _, dup := c.actions[name]; dup {
 		panic(fmt.Sprintf("catalog: action %q registered twice", name))
+	}
+	if _, dup := c.queries[name]; dup {
+		panic(fmt.Sprintf("catalog: %q is already a query", name))
 	}
 	if prev, dup := c.byAction[t]; dup {
 		panic(fmt.Sprintf("catalog: type %s already registered as %q", t, prev.Name))

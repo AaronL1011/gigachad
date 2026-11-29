@@ -5,6 +5,37 @@ export type ID = string;
 /** An RFC 3339 timestamp. */
 export type Timestamp = string;
 
+export interface Ask {
+  /** Client-chosen UUIDv7; a new ID starts a thread */
+  thread_id: ID;
+  /** The message (1–8000 characters) */
+  text: string;
+  /** Which connected model to use; empty keeps the thread's (or the default) */
+  endpoint?: string;
+}
+
+export interface Decide {
+  thread_id: ID;
+  call_id: string;
+  approve: boolean;
+}
+
+export interface DeleteThread {
+  thread_id: ID;
+}
+
+export interface Retry {
+  thread_id: ID;
+}
+
+export interface RevokeKey {
+  key_id: ID;
+}
+
+export interface Stop {
+  thread_id: ID;
+}
+
 export type ClearDone = Record<string, never>;
 
 export interface CreateNote {
@@ -15,22 +46,26 @@ export interface CreateNote {
 }
 
 export interface DeleteNote {
+  /** Which note: its ID, from finding it */
   note_id: ID;
 }
 
 export interface MoveNote {
+  /** Which note: its ID, from finding it */
   note_id: ID;
-  /** The note it should follow; empty for first */
+  /** The ID of the note it should follow; empty for first */
   after?: ID;
 }
 
 export interface RenameNote {
+  /** Which note: its ID, from finding it */
   note_id: ID;
   /** New title (1–200 characters) */
   title: string;
 }
 
 export interface SetNoteDone {
+  /** Which note: its ID, from finding it */
   note_id: ID;
   done: boolean;
 }
@@ -65,6 +100,76 @@ export interface SetRole {
   actor: string;
   /** Their new role */
   role: Role;
+}
+
+export interface Asked {
+  text: string;
+  endpoint?: string;
+}
+
+export interface Decided {
+  call_id: string;
+  approve: boolean;
+  auto?: boolean;
+}
+
+export interface KeyAdded {
+  name: string;
+  hash: string;
+  prefix: string;
+  access: string;
+}
+
+export type KeyRevoked = Record<string, never>;
+
+export interface Proposed {
+  call_id: string;
+  tool: string;
+  args: unknown;
+  via?: string;
+}
+
+export interface ToolCall {
+  id: string;
+  tool: string;
+  args: unknown;
+}
+
+export interface Usage {
+  in: number;
+  out: number;
+}
+
+export interface Replied {
+  text: string;
+  calls?: ToolCall[];
+  endpoint: string;
+  model: string;
+  usage: Usage;
+  took_ms: number;
+  stop?: string;
+}
+
+export interface RunEnded {
+  status: string;
+  error?: string;
+}
+
+export type RunRetried = Record<string, never>;
+
+export type ThreadDeleted = Record<string, never>;
+
+export interface ThreadStarted {
+  title: string;
+  kind: string;
+  endpoint?: string;
+}
+
+export interface ToolRan {
+  call_id: string;
+  ok: boolean;
+  result?: unknown;
+  seq?: number;
 }
 
 export interface EmailClaimed {
@@ -169,6 +274,18 @@ export interface TenantRenamed {
 
 /** Every action, by name. */
 export interface Actions {
+  /** Ask the assistant something */
+  "agent.ask.v1": Ask;
+  /** Approve or decline what an agent proposed */
+  "agent.decide.v1": Decide;
+  /** Delete a conversation */
+  "agent.delete_thread.v1": DeleteThread;
+  /** Try a failed run again */
+  "agent.retry.v1": Retry;
+  /** Disconnect an agent */
+  "agent.revoke_key.v1": RevokeKey;
+  /** Stop the assistant */
+  "agent.stop.v1": Stop;
   /** Delete all done notes */
   "notes.clear_done.v1": ClearDone;
   /** Create a note */
@@ -197,6 +314,17 @@ export interface Actions {
 
 /** Every event, by name. */
 export interface Events {
+  "agent.asked.v1": Asked;
+  "agent.decided.v1": Decided;
+  "agent.key_added.v1": KeyAdded;
+  "agent.key_revoked.v1": KeyRevoked;
+  "agent.proposed.v1": Proposed;
+  "agent.replied.v1": Replied;
+  "agent.run_ended.v1": RunEnded;
+  "agent.run_retried.v1": RunRetried;
+  "agent.thread_deleted.v1": ThreadDeleted;
+  "agent.thread_started.v1": ThreadStarted;
+  "agent.tool_ran.v1": ToolRan;
   "auth.email_claimed.v1": EmailClaimed;
   "auth.passkey_added.v1": PasskeyAdded;
   "auth.passkey_removed.v1": PasskeyRemoved;
@@ -247,8 +375,8 @@ export interface OfflineOp {
 /** Discriminated union of all envelopes: switch on .name to narrow .data. */
 export type AnyEnvelope = { [N in EventName]: Envelope<N> }[EventName];
 
-export const actionNames: readonly ActionName[] = ["notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.move.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
-export const eventNames: readonly EventName[] = ["auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.moved.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];
+export const actionNames: readonly ActionName[] = ["agent.ask.v1", "agent.decide.v1", "agent.delete_thread.v1", "agent.retry.v1", "agent.revoke_key.v1", "agent.stop.v1", "notes.clear_done.v1", "notes.create.v1", "notes.delete.v1", "notes.move.v1", "notes.rename.v1", "notes.set_done.v1", "tenancy.invite.v1", "tenancy.leave.v1", "tenancy.remove_member.v1", "tenancy.rename.v1", "tenancy.revoke_invite.v1", "tenancy.set_role.v1"];
+export const eventNames: readonly EventName[] = ["agent.asked.v1", "agent.decided.v1", "agent.key_added.v1", "agent.key_revoked.v1", "agent.proposed.v1", "agent.replied.v1", "agent.run_ended.v1", "agent.run_retried.v1", "agent.thread_deleted.v1", "agent.thread_started.v1", "agent.tool_ran.v1", "auth.email_claimed.v1", "auth.passkey_added.v1", "auth.passkey_removed.v1", "auth.passkey_used.v1", "auth.user_registered.v1", "auth.user_renamed.v1", "notes.created.v1", "notes.deleted.v1", "notes.done_set.v1", "notes.moved.v1", "notes.renamed.v1", "tenancy.created.v1", "tenancy.invite_accepted.v1", "tenancy.invite_revoked.v1", "tenancy.invite_sent.v1", "tenancy.member_added.v1", "tenancy.member_removed.v1", "tenancy.member_role_changed.v1", "tenancy.renamed.v1"];
 
 /** Actions that may be queued offline, and how each applies to its collection. */
 export const offline: Partial<Record<ActionName, OfflineOp>> = {

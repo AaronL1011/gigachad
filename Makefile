@@ -68,6 +68,10 @@ new: ## Scaffold a live, tested module: make new name=projects [item=project]
 e2e: web ## Browser tests (Chrome/Chromium via go-rod; E2E_HEADFUL=1 to watch)
 	@CGO_ENABLED=1 $(GO) test -race -count=1 -tags e2e -timeout 5m ./e2e/
 
+.PHONY: eval
+eval: gen ## Score the configured model on the agent evals (APP_LLM_URL=ollama APP_LLM_MODEL=qwen3:8b make eval)
+	@$(GO) test -count=1 -tags eval -timeout 30m -run Eval -v ./... | grep -E '^(=== RUN|\s+---|---|ok|FAIL|PASS)|eval|steps'
+
 .PHONY: budget
 budget: build ## Enforce payload, size, cold-start and latency budgets
 	@$(GO) run ./cmd/budget -bin $(BIN)

@@ -2,8 +2,8 @@
 // declared once, as a Go struct, and never re-typed by hand:
 //
 //	web/gen/catalog.ts   TypeScript types for every action, event and envelope
-//	web/gen/schema.json  JSON Schema (2020-12) for every action and event: the
-//	                     agent's tool definitions, and documentation for API users
+//	web/gen/schema.json  JSON Schema (2020-12) for every action, query and event:
+//	                     what agents see as tools, and documentation for API users
 //
 // Mapping rules: json tags give names, ",omitempty" or a pointer makes a field
 // optional, a `doc:"…"` tag becomes a description, and a named string type with a
@@ -378,7 +378,27 @@ func Schema(c *catalog.Catalog) ([]byte, error) {
 			s["description"] = a.Doc
 		}
 		s["x-roles"] = a.Roles // who may run it: an agent tool is offered only to these
+		if a.Agent != catalog.Never {
+			s["x-agent"] = a.Agent
+		}
 		acts[a.Name] = s
+	}
+	qs := map[string]any{}
+	for _, q := range c.Queries() {
+		s, err := schemaOf(q.Type, q.Name)
+		if err != nil {
+			return nil, err
+		}
+		s["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+		s["title"] = q.Name
+		if q.Doc != "" {
+			s["description"] = q.Doc
+		}
+		s["x-roles"] = q.Roles
+		if q.Agent != catalog.Never {
+			s["x-agent"] = q.Agent
+		}
+		qs[q.Name] = s
 	}
 	for _, e := range c.Events() {
 		s, err := schemaOf(e.Type, e.Name)
@@ -391,13 +411,17 @@ func Schema(c *catalog.Catalog) ([]byte, error) {
 		}
 		evs[e.Name] = s
 	}
-	out["actions"], out["events"] = acts, evs
+	out["actions"], out["queries"], out["events"] = acts, qs, evs
 	b, err := json.MarshalIndent(out, "", "  ") // map keys are sorted: deterministic output
 	if err != nil {
 		return nil, err
 	}
 	return append(b, '\n'), nil
 }
+
+// SchemaOf is the JSON Schema of a message type, by the same rules as schema.json.
+// Agents get each tool's parameters from it.
+func SchemaOf(t reflect.Type) (map[string]any, error) { return schemaOf(t, t.String()) }
 
 func schemaOf(t reflect.Type, where string) (map[string]any, error) {
 	switch t {

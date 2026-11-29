@@ -71,7 +71,7 @@ func runAt[A any](t *testing.T, clock string, state fakeReader, fn func(*handler
 	t.Helper()
 	c := catalog.New()
 	h := &handlers{q: state}
-	register(c, h)
+	register(c, h, &queries{})
 	cmd := catalog.NewCmd(c, id.New(), "test", identity.Principal{Actor: "tester", Tenant: "t1", Role: identity.Member}, time.Now())
 	cmd.Clock = clock
 	err := fn(h)(t.Context(), cmd, a)
@@ -145,7 +145,7 @@ func TestClearDoneEmitsOnePerDoneNote(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	c := catalog.New()
-	register(c, &handlers{q: fakeReader{}})
+	register(c, &handlers{q: fakeReader{}}, &queries{})
 	def, _ := c.LookupAction("notes.create.v1")
 	for _, payload := range []string{`{"title":""}`, `{"title":"` + string(make([]byte, 201)) + `"}`, `{"nope":1}`, `[]`} {
 		if _, err := def.Decode([]byte(payload)); err == nil {
