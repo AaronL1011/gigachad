@@ -30,6 +30,8 @@ signing out of a page with a stream no longer lands on "/" when the stream's res
 a job. The connection status no longer stays at "connecting" when the stream connected before the page's
 script ran (a slow network delays the bundle; htmx starts without it). `GOOS=… GOARCH=… make build`
 cross-compiles again: the target applies to the binary only, not to the generators run on the way.
+On a phone, a `.grow` field in a `.cluster` starts from 12rem (`--grow-min`), so its neighbours wrap
+instead of squeezing it; and the palette button hides its ⌘K hint on a touch screen.
 
 ## M8: docs and generation
 

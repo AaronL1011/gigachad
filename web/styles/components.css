@@ -290,6 +290,8 @@ kbd {
 
 /* ---- Command palette (<command-palette>) ---- */
 .palette-open { color: var(--text-2); gap: var(--space-xs); }
+/* A touch screen has no keyboard to press it on. */
+@media (hover: none) { .palette-open kbd { display: none; } }
 
 .dialog.palette {
   inline-size: min(36rem, calc(100vw - 2 * var(--space-s)));

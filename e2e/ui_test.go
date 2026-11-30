@@ -221,6 +221,36 @@ func TestHistoryModal(t *testing.T) {
 	p.Wait("dialog removed", func() bool { return p.Count("#dialogs dialog") == 0 })
 }
 
+// The palette's button shows its shortcut to a mouse, not to a finger.
+func TestPaletteShortcutNotOnTouch(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	p.Goto("/example").Live()
+	shown := func() bool {
+		return p.JS(`() => { const k = document.querySelector(".palette-open kbd"); return !!k && k.checkVisibility() }`).Bool()
+	}
+	if !shown() {
+		t.Fatal("the shortcut isn't shown with a mouse")
+	}
+	touch := 5
+	if err := (proto.EmulationSetTouchEmulationEnabled{Enabled: true, MaxTouchPoints: &touch}).Call(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Wait("shortcut hidden on touch", func() bool { return !shown() })
+}
+
+// On a narrow phone a row of controls wraps, so a growing field keeps a usable
+// width instead of being squeezed to nothing (the invite's email: "sam@e").
+func TestNarrowRowsWrap(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Member(t, "alice@example.com", "Acme")
+	p.MustSetViewport(360, 740, 2, true)
+	p.Goto("/workspace")
+	if w := p.JS(`() => document.getElementById("inv-email").getBoundingClientRect().width`).Num(); w < 180 {
+		t.Fatalf("the invite's email field is %.0f px wide on a phone", w)
+	}
+}
+
 // With JavaScript off, every action still works as a plain form post, and a
 // catalog.Success message arrives as a flash on the next page.
 func TestWorksWithoutJavaScript(t *testing.T) {

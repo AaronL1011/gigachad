@@ -12,3 +12,6 @@
 .full { inline-size: 100%; }
 
 .grow { flex: 1 1 0; min-inline-size: 0; }
+/* In a row that wraps, growing starts from a usable width, so its neighbours wrap
+   under it on a narrow screen instead of squeezing it to nothing. */
+.cluster > .grow { flex-basis: var(--grow-min, 12rem); }
