@@ -31,9 +31,10 @@ a job. The connection status no longer stays at "connecting" when the stream con
 script ran (a slow network delays the bundle; htmx starts without it). `GOOS=… GOARCH=… make build`
 cross-compiles again: the target applies to the binary only, not to the generators run on the way.
 On a phone, a `.grow` field in a `.cluster` starts from 12rem (`--grow-min`), so its neighbours wrap
-instead of squeezing it; and the palette button hides its ⌘K hint on a touch screen. The manifest sends
-no `theme_color` when the brand's light and dark colours differ: Android paints an installed app's
-navigation bar with it, fixed at install, so a dark phone showed a light strip under a dark app.
+instead of squeezing it; and the palette button hides its ⌘K hint on a touch screen. The manifest is
+served in the browser's colour scheme (pages ask for `Sec-CH-Prefers-Color-Scheme`): Android paints an
+installed app's navigation bar and splash screen with the manifest's colours, read at install, in both
+schemes, so a phone in dark mode showed a light strip under a dark app.
 
 ## M8: docs and generation
 

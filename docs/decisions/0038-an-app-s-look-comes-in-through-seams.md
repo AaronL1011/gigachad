@@ -21,9 +21,12 @@ An app's look lives in files the template never edits, and comes in through five
   app's own Custom Elements and behaviours start there, in the same bundle and budget.
 - **Brand:** `kernel.Brand(ui.Brand{Name, ShortName, Mark, Colors})` in `app.go` names the shell, page
   titles ("Settings · Acme"), `theme-color`, the manifest (now generated, at `/app.webmanifest`), and the
-  `APP_NAME` default for emails and passkey prompts. It applies before any module registers. The
-  manifest's `theme_color` is sent only when `Colors.Light` and `Colors.Dark` are the same: it's fixed at
-  install, and Android colours an installed app's navigation bar with it in both schemes.
+  `APP_NAME` default for emails and passkey prompts. It applies before any module registers. A
+  manifest has one theme and one background colour, read at install, and Android paints an installed app's
+  navigation bar and splash screen with them in both schemes. So pages ask for the browser's scheme
+  (`Accept-CH: Sec-CH-Prefers-Color-Scheme`, which Chrome then sends with the manifest fetch) and the
+  manifest is served in it: `Colors.Dark` for "dark", `Colors.Light` otherwise. An app installed in dark
+  mode keeps dark bars if the phone later switches, until Chrome next updates it from the manifest.
 - **Shell:** `kernel.Shell(layout)` replaces the page frame. `ui.Shell` renders through it, so every page,
   the template's included, gets the app's frame. The default keeps the old header, without the stack footer.
 - **Messages:** `kernel.Messages(fsys, dir)` overrides platform messages by full key

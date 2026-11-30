@@ -25,6 +25,9 @@ func Render(w http.ResponseWriter, r *http.Request, status int, c templ.Componen
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Add("Vary", "HX-Request")
+	// Ask for the colour scheme, so the manifest fetched to install the app can
+	// be in it (ui.Manifest).
+	h.Set("Accept-CH", "Sec-CH-Prefers-Color-Scheme")
 	h.Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())

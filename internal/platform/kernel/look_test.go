@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -63,26 +64,33 @@ func TestAnAppsLookReplacesTheTemplates(t *testing.T) {
 		t.Error("the offline page kept the template's wording")
 	}
 	_, manifest := h.Page(t, ui.ManifestPath)
-	for _, want := range []string{`"name": "Acme"`, `"background_color": "#fafaf7"`, `"/icon.svg"`} {
+	for _, want := range []string{`"name": "Acme"`, `"theme_color": "#fafaf7"`, `"/icon.svg"`} {
 		if !strings.Contains(manifest, want) {
 			t.Errorf("manifest: missing %s in %s", want, manifest)
 		}
 	}
 }
 
-// The manifest's theme_color is fixed at install and Android paints an installed
-// app's navigation bar with it in light and dark alike, so an app with a colour
-// for each scheme sends none (the bar follows the system's scheme), and an app
-// with one look sends it.
-func TestTheManifestHasAThemeColorOnlyForOneLook(t *testing.T) {
-	none := func(string) bool { return false }
-	two := string(ui.Manifest(ui.Brand{Colors: ui.BrandColors{Light: "#fafaf7", Dark: "#1b1a17"}}, none))
-	if strings.Contains(two, "theme_color") || !strings.Contains(two, `"background_color": "#fafaf7"`) {
-		t.Errorf("light and dark: %s", two)
+// A manifest's colours are read at install and Android paints an installed app's
+// navigation bar and splash screen with them in both schemes, so the manifest is
+// served in the scheme the browser reports, and in Light when it reports none.
+func TestTheManifestIsInTheBrowsersColourScheme(t *testing.T) {
+	brand := ui.Brand{Name: "Acme", Colors: ui.BrandColors{Light: "#fafaf7", Dark: "#1b1a17"}}
+	h := kerneltest.Start(t, hello, kernel.Brand(brand))
+	if res := h.Client().Get(t, "/hello"); res.Header.Get("Accept-CH") != ui.SchemeHint {
+		t.Errorf("a page doesn't ask for the scheme: Accept-CH %q", res.Header.Get("Accept-CH"))
 	}
-	one := string(ui.Manifest(ui.Brand{Colors: ui.BrandColors{Light: "#123456", Dark: "#123456"}}, none))
-	if !strings.Contains(one, `"theme_color": "#123456"`) {
-		t.Errorf("one look: %s", one)
+	for scheme, want := range map[string]string{"": "#fafaf7", "light": "#fafaf7", "dark": "#1b1a17"} {
+		res := h.Client().Get(t, ui.ManifestPath, ui.SchemeHint, scheme)
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		body := string(b)
+		if !strings.Contains(body, `"theme_color": "`+want+`"`) || !strings.Contains(body, `"background_color": "`+want+`"`) {
+			t.Errorf("scheme %q: want %s in %s", scheme, want, body)
+		}
+		if !slices.Contains(res.Header.Values("Vary"), ui.SchemeHint) {
+			t.Errorf("scheme %q: Vary %v", scheme, res.Header.Values("Vary"))
+		}
 	}
 }
 

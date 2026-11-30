@@ -48,9 +48,11 @@ func Messages(fsys fs.FS, dir string) Module {
 	}}
 }
 
-// serveManifest serves the web app manifest, built from the brand.
-func (k *Kernel) serveManifest(w http.ResponseWriter, _ *http.Request) {
+// serveManifest serves the web app manifest, built from the brand, in the
+// colour scheme the browser reports.
+func (k *Kernel) serveManifest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/manifest+json")
 	w.Header().Set("Cache-Control", "public, max-age=3600, must-revalidate")
-	_, _ = w.Write(ui.Manifest(k.Brand, k.Assets.Has))
+	w.Header().Add("Vary", ui.SchemeHint)
+	_, _ = w.Write(ui.Manifest(k.Brand, k.Assets.Has, r.Header.Get(ui.SchemeHint) == "dark"))
 }

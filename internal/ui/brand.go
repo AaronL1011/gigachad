@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/a-h/templ"
 )
@@ -22,11 +21,10 @@ type Brand struct {
 }
 
 // BrandColors are the browser chrome's colours: theme-color in each scheme, and
-// the manifest's. The manifest has one theme_color, fixed at install, and
-// Android paints an installed app's navigation bar with it in both schemes, so
-// it's only sent when Light and Dark are the same colour. Otherwise the bar
-// keeps the system's colour for the scheme, and theme-color colours the status
-// bar once the page loads. Light is the splash screen's background either way.
+// the manifest's. A manifest has one theme and one background colour, read at
+// install, and Android paints an installed app's navigation bar and splash screen
+// with them in both schemes; so the manifest is served in the scheme the browser
+// reports (SchemeHint), Light when it reports none.
 type BrandColors struct {
 	Light, Dark string // theme-color per prefers-color-scheme, e.g. "#f7f7f8"
 }
@@ -59,9 +57,15 @@ func (b Brand) withDefaults() Brand {
 // ManifestPath is where the web app manifest is served, built from the brand.
 const ManifestPath = "/app.webmanifest"
 
-// Manifest is the web app manifest for b. Icons are the root files the app
-// ships (root/icon.svg, and PNGs beside it when it has them: has reports which).
-func Manifest(b Brand, has func(name string) bool) []byte {
+// SchemeHint is the client hint that carries the browser's colour scheme ("light"
+// or "dark"). Pages ask for it (Accept-CH), so the browser sends it when it
+// fetches the manifest to install the app.
+const SchemeHint = "Sec-CH-Prefers-Color-Scheme"
+
+// Manifest is the web app manifest for b, in its dark colours when dark. Icons are
+// the root files the app ships (root/icon.svg, and PNGs beside it when it has
+// them: has reports which).
+func Manifest(b Brand, has func(name string) bool, dark bool) []byte {
 	b = b.withDefaults()
 	type icon struct {
 		Src     string `json:"src"`
@@ -78,14 +82,14 @@ func Manifest(b Brand, has func(name string) bool) []byte {
 	if has("root/icon-maskable.png") {
 		icons = append(icons, icon{Src: "/icon-maskable.png", Sizes: "512x512", Type: "image/png", Purpose: "maskable"})
 	}
-	m := map[string]any{
+	color := b.Colors.Light
+	if dark {
+		color = b.Colors.Dark
+	}
+	out, _ := json.MarshalIndent(map[string]any{
 		"name": b.Name, "short_name": b.ShortName, "start_url": "/", "scope": "/", "display": "standalone",
-		"background_color": b.Colors.Light, "icons": icons,
-	}
-	if strings.EqualFold(b.Colors.Light, b.Colors.Dark) {
-		m["theme_color"] = b.Colors.Light // one look in both schemes, so one colour is right in both
-	}
-	out, _ := json.MarshalIndent(m, "", "  ")
+		"background_color": color, "theme_color": color, "icons": icons,
+	}, "", "  ")
 	return out
 }
 

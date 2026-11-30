@@ -239,6 +239,29 @@ func TestPaletteShortcutNotOnTouch(t *testing.T) {
 	p.Wait("shortcut hidden on touch", func() bool { return !shown() })
 }
 
+// The browser installs the app from a manifest in its own colour scheme: Android
+// paints an installed app's navigation bar and splash screen with the manifest's
+// colours, read once, in both schemes (a light strip under a dark app, before).
+func TestTheManifestIsInTheBrowsersScheme(t *testing.T) {
+	app := e2e.Start(t)
+	p := app.Visitor(t)
+	for _, scheme := range []string{"dark", "light"} {
+		media := proto.EmulationSetEmulatedMedia{Features: []*proto.EmulationMediaFeature{{Name: "prefers-color-scheme", Value: scheme}}}
+		if err := media.Call(p); err != nil {
+			t.Fatal(err)
+		}
+		p.Goto("/")
+		want := p.JS(`(s) => document.querySelector('meta[name="theme-color"][media="(prefers-color-scheme: ' + s + ')"]').content`, scheme).Str()
+		m, err := proto.PageGetAppManifest{}.Call(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(m.Data, `"theme_color": "`+want+`"`) || !strings.Contains(m.Data, `"background_color": "`+want+`"`) {
+			t.Errorf("%s: want %s in %s", scheme, want, m.Data)
+		}
+	}
+}
+
 // On a narrow phone a row of controls wraps, so a growing field keeps a usable
 // width instead of being squeezed to nothing (the invite's email: "sam@e").
 func TestNarrowRowsWrap(t *testing.T) {
