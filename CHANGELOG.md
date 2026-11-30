@@ -27,7 +27,8 @@ The zone database is embedded in the binary. `ui.Ref` shows a thing's name somew
 
 Fixes: a control's own request (a live preview as you type) no longer resets its `data-reset` form, and
 signing out of a page with a stream no longer lands on "/" when the stream's reset overtook the redirect. The jobs queue starts before reactors, so a reactor catching up on start can schedule
-a job.
+a job. The connection status no longer stays at "connecting" when the stream connected before the page's
+script ran (a slow network delays the bundle; htmx starts without it).
 
 ## M8: docs and generation
 

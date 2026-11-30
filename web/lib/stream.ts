@@ -65,6 +65,11 @@ export function installStream(): void {
     if (!leaving) location.reload();
   });
   on("htmx:sse:after:connection", true);
+  // htmx can start before this module runs (it initialises on a timer once the
+  // page is parsed, and a slow network delays this bundle), so a stream may have
+  // connected already, its event missed: start from what's there.
+  connected = [...streams()].some((el) => !!el._htmx?.sse?.reader);
+  setState(derive());
   on("htmx:sse:before:connection", false);
   on("htmx:sse:error", false);
   on("htmx:sse:close", false);
