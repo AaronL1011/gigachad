@@ -34,11 +34,10 @@ that found it. Take items from here, and remove them when they're fixed.
 - Routines: the only sign of a pending proposal is the dot in the conversation list; every routine uses
   the default model; there's no edit UI (remove and add again); a routine whose owner left the workspace is
   skipped silently. (M6)
-- Routine time zones need the server's tz database, or `import _ "time/tzdata"` (about 450 KB). (M6)
 
 **Languages**
 - Battery pages (auth, tenancy, agent, telemetry) are English apart from the header. (M6)
-- Dates and numbers aren't formatted per language. (M6)
+- Numbers aren't formatted per language; dates are (`dates`), in English and German only. (M6)
 
 **Jobs and uploads**
 - Dead letters can be listed and retried from code only (`Dead`, `Retry`), with no page. (M6)

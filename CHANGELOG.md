@@ -20,6 +20,11 @@ A module added to an app that already has events catches up from the log: its fi
 `-- rebuild`) replays the log into its projections on start, and `reactor.FromStart()` makes a reactor cover
 events from before it existed. Decision 0039.
 
+`dates`: calendar days (a `Day` without a time zone, the day it is somewhere, week starts) and dates and
+times in the reader's language, from messages: "Tomorrow", "Thu", "Tue 3 Mar", "5:30 pm", "in 2 weeks".
+The zone database is embedded in the binary. `ui.Ref` shows a thing's name somewhere else, and one
+`ui.Renamed` partial renames every reference on a page.
+
 ## M8: docs and generation
 
 `gonew` produces a fresh app that passes `make ci`. `make init` finishes the rename gonew can't do;

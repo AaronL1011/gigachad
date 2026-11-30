@@ -23,8 +23,7 @@ import (
 //
 // The schedule is a JetStream message schedule (jobs.Queue.Schedule), kept in
 // step with the routine by a reactor, so it fires once per cluster and survives
-// restarts. Its time zone needs the server's tz database (or `import _
-// "time/tzdata"` in main, about 450 KB).
+// restarts. Its time zone comes from the zone database cmd/app embeds.
 
 func routineKey(tenant string, routine id.ID) string { return tenant + "/" + routine.String() }
 

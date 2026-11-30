@@ -223,6 +223,10 @@ Each is a line or two on what you already have. The example module uses all of t
   after each such event (mail, calls to other systems). It sees events from its first start on; a reactor
   that must cover every tenant (seeding, say) takes `reactor.FromStart()` and an idempotent handler. `jobs.Define` with `k.Jobs.Enqueue` runs work now, later
   or on a cron schedule, with retries.
+- **Names elsewhere.** A thing's name shown off its own page (a project's name on a task) is `ui.Ref(kind, id,
+  name)`; stream `ui.Renamed(kind, id, name)` when it's renamed, and every reference on every open page follows.
+- **Dates.** A due date is a `dates.Day`; `dates.Relative`, `dates.Short` and `dates.Clock` show it in the
+  reader's language. Which day it is depends on a time zone: `dates.Of(now, loc)`.
 - **Navigation.** `k.AddCommand` puts a place in the command palette; `k.AddSearch` answers palette searches.
 - **History.** The log is the source of truth: `k.Events.Read` reads an aggregate's events (see `example`'s
   history modal).
