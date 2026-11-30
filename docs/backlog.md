@@ -54,6 +54,10 @@ that found it. Take items from here, and remove them when they're fixed.
   the example out of `app.go` skips the four offline browser tests (`e2e.NeedsOfflineExample`). Sending the
   rules at runtime (with the page, per form or as a cached JSON file) would let a fixture module work offline
   in tests. (M8)
+- `make fmt` formats only files git tracks (`git ls-files`), so a new module fails `make check` until it's
+  added. (Tandem)
+- A sqlc query that mixes `?` with `sqlc.arg()` gets positional parameter names (`Column1`…); the guide could
+  say to name every argument. (Tandem)
 
 **Cluster and scale**
 - Booting a new cluster takes 4–25 s (JetStream leader elections), so Go tests share one cluster. (M7)
