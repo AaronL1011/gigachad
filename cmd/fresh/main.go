@@ -10,7 +10,10 @@
 // With -drop-example, the app takes the example out of internal/app/app.go first, as
 // a new app would: the platform's tests must still pass, using it as their fixture.
 //
-//	go run ./cmd/fresh [-module example.com/fresh] [-keep] [-init-only] [-drop-example]
+// With -out, it's also how to start a real app from a template that isn't published
+// (or from unpushed commits): the app is generated in that directory and kept.
+//
+//	go run ./cmd/fresh [-module example.com/fresh] [-keep] [-init-only] [-drop-example] [-out dir]
 package main
 
 import (
@@ -41,6 +44,7 @@ func main() {
 	keep := flag.Bool("keep", false, "keep the generated app (it's kept anyway when something fails)")
 	initOnly := flag.Bool("init-only", false, "stop after make init (skip make ci)")
 	dropExample := flag.Bool("drop-example", false, "take the example out of internal/app/app.go before make ci")
+	out := flag.String("out", "", "generate the app in this new directory, and keep it (a real app from an unpublished template)")
 	flag.Parse()
 
 	work, err := os.MkdirTemp("", "fresh-*")
@@ -48,6 +52,15 @@ func main() {
 		fail(err)
 	}
 	app := filepath.Join(work, filepath.Base(*dst))
+	if *out != "" {
+		if _, err := os.Stat(*out); err == nil {
+			fail(fmt.Errorf("-out %s: already exists (gonew needs a new directory)", *out))
+		}
+		if app, err = filepath.Abs(*out); err != nil {
+			fail(err)
+		}
+		*keep = true
+	}
 	start := time.Now()
 	if err := run(work, app, *dst, *initOnly, *dropExample); err != nil {
 		fmt.Fprintf(os.Stderr, "\nfresh: %v\nfresh: the app is in %s\n", err, app)
@@ -61,6 +74,9 @@ func main() {
 		steps = "gonew → make init → drop the example → make ci"
 	}
 	fmt.Printf("\nfresh: %s passed for %s in %s\n", steps, *dst, time.Since(start).Round(time.Second))
+	if *out != "" {
+		_ = os.RemoveAll(work) // the proxy and module cache; the app is elsewhere
+	}
 	if *keep {
 		fmt.Printf("fresh: the app is in %s\n", app)
 		return

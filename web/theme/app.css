@@ -1,0 +1,5 @@
+/*
+ * The app's components (layer app, after the template's components, before
+ * utilities): its shell, and anything with no template counterpart. Prefer tokens
+ * (web/theme/tokens.css) to new rules where a token says it.
+ */

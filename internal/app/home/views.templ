@@ -18,7 +18,7 @@ var layers = []layer{
 }
 
 templ Index() {
-	@ui.Shell("bootstrap-template") {
+	@ui.Shell(ui.BrandFrom(ctx).Name) {
 		<section class="stack" data-gap="l">
 			<p class="eyebrow">Hypermedia · Typed events · Offline-tolerant</p>
 			<h1>A web stack with nothing to remove.</h1>

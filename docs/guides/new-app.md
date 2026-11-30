@@ -31,10 +31,29 @@ Sign in through the dev mailbox at `/_dev/mail`, create a workspace, and open `/
 
 `go run ./cmd/rename new/path` renames the module again later, the same way.
 
+**From an unpublished template** (a fork, or commits not yet pushed), gonew has no proxy to fetch from. Run
+this in the template's checkout instead: it serves the working tree from a local module proxy, then runs
+gonew and `make init` into the directory you name.
+
+```sh
+go run ./cmd/fresh -module example.com/acme -out ../acme -init-only
+```
+
 ## Make it yours
 
-- **Name.** `APP_NAME` is the name in emails and passkey prompts. The home page is `internal/app/home`, the
-  shell (header, footer) is `internal/ui`, and the look is in `web/styles/tokens.css`.
+- **Look.** Keep it in files the template never edits, so upgrades stay clean (0038):
+  - **Name and colours:** the `kernel.Brand(ui.Brand{…})` line in `internal/app/app.go`. It names the shell,
+    page titles, the manifest, emails and passkey prompts (`APP_NAME` still overrides the name).
+  - **Styles:** `web/theme/tokens.css` overrides the template's tokens by name (`--hue`, `--font-sans`…), and
+    `web/theme/app.css` holds your components. Fonts and images go beside them, referenced with `url()`.
+  - **Shell:** add `kernel.Shell(yourshell.Layout)` to replace the header and footer on every page, the
+    template's own included. Render through `ui.Page`, and keep `ui.HeaderItems`, `ui.CommandPalette` and
+    `<connection-status>`; `ui.DefaultShell` in `internal/ui/shell.templ` is the reference.
+  - **Wording:** `internal/app/overrides/<locale>.json` replaces platform messages by full key
+    (`"tenancy.workspaces": "Teams"`). A key that no longer exists fails at boot.
+  - **Icons:** `web/static/root/icon.svg`, plus `icon-192.png`, `icon-512.png`, `icon-maskable.png` and
+    `apple-touch-icon.png` if you have them (the manifest lists what's there).
+  - The home page is `internal/app/home`.
 - **Docs.** `README.md` and `docs/` describe the template; rewrite the README for your app. `docs/decisions/`
   holds the template's decisions; add yours after them. `docs/backlog.md` lists the platform's known gaps.
 - **Features.** `make new name=projects` scaffolds a module. See [adding a feature](adding-a-feature.md).

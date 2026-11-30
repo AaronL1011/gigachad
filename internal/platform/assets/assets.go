@@ -4,6 +4,8 @@
 //   - Files at the FS root are served under /static/ with content-hashed names
 //     (app.css becomes /static/app.3f2a9c1b.css) and `Cache-Control: immutable`.
 //   - Files under root/ are served at the site root with stable URLs (robots.txt, sw.js).
+//   - Files under media/ are already content-hashed by the build (fonts and images
+//     CSS refers to) and keep their names: /static/media/font-3F2A9C1B.woff2.
 //   - Precompressed siblings (x.br, x.gz) are negotiated through Accept-Encoding.
 //
 // Hashes are computed when the server starts. For a few hundred KB of assets that takes
@@ -31,6 +33,9 @@ import (
 const Prefix = "/static/"
 
 const rootDir = "root"
+
+// MediaDir holds files the build has already named by content hash.
+const MediaDir = "media"
 
 type entry struct {
 	name   string // logical name, e.g. "app.css" or "root/robots.txt"
@@ -79,6 +84,8 @@ func (a *Assets) Reload() error {
 		e := &entry{name: p, etag: `"` + hash + `"`, ctype: contentType(p)}
 		if rest, ok := strings.CutPrefix(p, rootDir+"/"); ok {
 			e.url = "/" + rest
+		} else if strings.HasPrefix(p, MediaDir+"/") {
+			e.url = Prefix + p
 		} else {
 			ext := path.Ext(p)
 			e.url = Prefix + strings.TrimSuffix(p, ext) + "." + hash + ext
@@ -195,6 +202,10 @@ func contentType(p string) string {
 		return "application/manifest+json"
 	case strings.HasSuffix(p, ".js"):
 		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(p, ".woff2"):
+		return "font/woff2"
+	case strings.HasSuffix(p, ".woff"):
+		return "font/woff"
 	}
 	if t := mime.TypeByExtension(path.Ext(p)); t != "" {
 		return t

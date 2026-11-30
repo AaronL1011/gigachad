@@ -117,3 +117,33 @@ func TestRenderEscapesAndClientIsScriptSafe(t *testing.T) {
 		t.Errorf("client = %s", c)
 	}
 }
+
+func TestOverridesReplaceWording(t *testing.T) {
+	b := bundle(t)
+	err := b.Override(files(map[string]string{
+		"en.json": `{"notes.renamed": "{who} called it “{title}”", "notes.left": {"one": "{count} thing", "other": "{count} things"}}`,
+	}), "messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := i18n.Msg{Key: "notes.renamed", Args: []any{"who", "Sam", "title", "Milk"}}
+	if got := b.Locale("en").Text(renamed); got != "Sam called it “Milk”" {
+		t.Errorf("en: %q", got)
+	}
+	if got := b.Locale("en").Text(i18n.Msg{Key: "notes.left", Args: []any{"count", 2}}); got != "2 things" {
+		t.Errorf("plural: %q", got)
+	}
+	// A locale's own translation stays: override each locale you ship.
+	if got := b.Locale("de").Text(renamed); got != "Sam hat sie in „Milk“ umbenannt" {
+		t.Errorf("de: %q", got)
+	}
+	for name, f := range map[string]string{
+		"unknown key":      `{"notes.gone": "x"}`,
+		"unknown argument": `{"notes.renamed": "{whom}"}`,
+		"plural mismatch":  `{"notes.left": "x"}`,
+	} {
+		if err := bundle(t).Override(files(map[string]string{"en.json": f}), "messages"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

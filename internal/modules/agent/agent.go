@@ -142,7 +142,7 @@ func install(k *kernel.Kernel, o Options) error {
 	b := &battery{k: k, q: q, tb: tb, o: o}
 	b.r = &runner{
 		q: q, d: k.Actions, tb: tb, models: k.Models, hub: k.Stream, opts: o, log: k.Log,
-		app:   k.Config.Get("APP_NAME", "bootstrap"),
+		app:   k.Config.Get("APP_NAME", k.Brand.Name),
 		roles: func() identity.Roles { return k.Roles },
 		users: func() identity.Directory { return k.Users },
 		proj:  k.Projector, inflight: map[string]context.CancelFunc{},

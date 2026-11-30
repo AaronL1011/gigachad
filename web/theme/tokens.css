@@ -1,0 +1,10 @@
+/*
+ * The app's token values (layer theme, after the template's tokens): override any
+ * custom property from web/styles/tokens.css by its name, and every component,
+ * the template's included, follows. Add the app's own tokens here too.
+ *
+ * Fonts and images are referenced relative to this file (url("fonts/x.woff2")):
+ * the build gives them content-hashed URLs.
+ *
+ * :root { --hue: 150; --font-sans: "Inter", system-ui, sans-serif; }
+ */

@@ -3,6 +3,14 @@
 The template was built in milestones, each ending with a demo and `make ci` green. The reasons behind each
 choice are in [docs/decisions](docs/decisions/); what's still rough is in [docs/backlog.md](docs/backlog.md).
 
+## Seams for an app's own look
+
+From the first generated app (Tandem): `web/theme/` style layers (with fonts and images from CSS),
+`kernel.Brand` (name and colours in the shell, titles, a generated manifest, emails and passkey prompts),
+`kernel.Shell` (an app-owned frame for every page), and `kernel.Messages` (overrides of platform wording,
+checked at boot). The default shell loses the stack footer. `cmd/fresh -out` generates a real app from an
+unpublished checkout. Decision 0038.
+
 ## M8: docs and generation
 
 `gonew` produces a fresh app that passes `make ci`. `make init` finishes the rename gonew can't do;

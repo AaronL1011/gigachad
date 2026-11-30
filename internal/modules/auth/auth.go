@@ -7,7 +7,7 @@
 // the system tenant. It needs a Mailer (the email battery) to send magic links, and
 // uses the kernel's Limiter (the ratelimit battery) to throttle them.
 //
-//	APP_NAME          shown in emails and passkey prompts (default "bootstrap")
+//	APP_NAME          shown in emails and passkey prompts (default: the app's kernel.Brand name)
 //	APP_SESSION_TTL   idle session lifetime (default 720h; any use extends it)
 //
 // Remove it by deleting this folder and its line in internal/app/app.go. The app
@@ -63,7 +63,7 @@ func Module() kernel.Module {
 			q:        store.New(k.DB.R),
 			sessions: &sessions{ttl: ttl, secure: k.Config.Secure()},
 			tokens:   &tokens{},
-			appName:  k.Config.Get("APP_NAME", "bootstrap"),
+			appName:  k.Config.Get("APP_NAME", k.Brand.Name),
 		}
 		// Passkeys are bound to a domain: on a bare IP only magic links work.
 		if host := k.Config.PublicURL.Hostname(); net.ParseIP(host) == nil {

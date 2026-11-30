@@ -120,6 +120,10 @@ type Kernel struct {
 	Models       *llm.Router        // language models by endpoint name, from APP_LLM_* (llm.FromEnv); empty = ErrNoModel
 	Files        *blob.Files        // uploaded files (blob.File action fields); default nil: uploads refused
 
+	// The app's look (look.go): set by the kernel.Brand and kernel.Shell lines in app.go.
+	Brand ui.Brand  // name and colours; read at registration too (Brand applies first)
+	Shell ui.Layout // every page's frame (nil: ui.DefaultShell)
+
 	// Available after Start.
 	Bus    *bus.Bus
 	Events *eventlog.Log
@@ -363,6 +367,14 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	k.HandleFunc("GET /_search", k.search)
 	k.HandleFunc("POST "+ui.LocalePath, k.setLocale)
 
+	k.HandleFunc("GET "+ui.ManifestPath, k.serveManifest)
+
+	for _, m := range mods {
+		if b, ok := m.(brandModule); ok {
+			k.Brand = b.b
+		}
+	}
+	k.Brand = ui.BrandOf(k.Brand)
 	for _, m := range mods {
 		if err := m.Register(k); err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
@@ -486,7 +498,7 @@ func (k *Kernel) uiEnv() ui.Env {
 	k.envOnce.Do(func() {
 		items := slices.Clone(k.header)
 		slices.SortStableFunc(items, func(a, b headerItem) int { return a.order - b.order })
-		k.env = ui.Env{Assets: k.Assets, Dev: k.Config.Dev(), SignIn: k.SignInPath, Commands: k.commands, Search: len(k.searches) > 0}
+		k.env = ui.Env{Assets: k.Assets, Dev: k.Config.Dev(), Brand: k.Brand, Shell: k.Shell, SignIn: k.SignInPath, Commands: k.commands, Search: len(k.searches) > 0}
 		for _, it := range items {
 			k.env.Header = append(k.env.Header, it.c)
 		}

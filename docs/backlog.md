@@ -11,6 +11,10 @@ that found it. Take items from here, and remove them when they're fixed.
 - The passkey button stays disabled while the browser's autofill prompt is open. (M2)
 - Command palette search is a substring match, not fuzzy. (M3)
 - Re-ranking several notes at once streams one update per note. (M3)
+- An app's icons are drawn by hand: nothing rasterises `icon.svg` into the PNGs the manifest and iOS want.
+  (Tandem)
+- `make budget` doesn't count fonts, and nothing preloads them. (Tandem)
+- Emails have no HTML layout an app can brand; each battery writes its own. (Tandem)
 
 **Offline**
 - Background Sync is Chromium-only; elsewhere the outbox flushes when a page is open. (M4)

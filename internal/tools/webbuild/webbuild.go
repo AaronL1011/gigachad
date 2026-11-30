@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+
+	"github.com/aaronl1011/bootstrap-template/internal/platform/assets"
 	"github.com/evanw/esbuild/pkg/api"
 )
 
@@ -131,6 +133,10 @@ func esbuildOptions(o Options) api.BuildOptions {
 		},
 		Charset:  api.CharsetUTF8,
 		LogLevel: api.LogLevelWarning,
+		// Fonts and images referenced from CSS (web/theme) are copied under media/
+		// with content-hashed names, which assets serves as they are.
+		Loader:     mediaLoaders,
+		AssetNames: assets.MediaDir + "/[name]-[hash]",
 	}
 	if o.Dev {
 		opts.Sourcemap = api.SourceMapInline
@@ -139,6 +145,11 @@ func esbuildOptions(o Options) api.BuildOptions {
 		opts.LegalComments = api.LegalCommentsNone
 	}
 	return opts
+}
+
+var mediaLoaders = map[string]api.Loader{
+	".woff2": api.LoaderFile, ".woff": api.LoaderFile, ".png": api.LoaderFile, ".jpg": api.LoaderFile,
+	".webp": api.LoaderFile, ".avif": api.LoaderFile, ".svg": api.LoaderFile,
 }
 
 // swOptions builds the service worker: a classic script (module workers aren't

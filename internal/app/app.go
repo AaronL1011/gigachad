@@ -7,6 +7,8 @@
 package app
 
 import (
+	"embed"
+
 	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/app/home"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/agent"
@@ -17,11 +19,23 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/modules/tenancy"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/uploads"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
+	"github.com/aaronl1011/bootstrap-template/internal/ui"
 )
+
+// overrides/<locale>.json rewords platform messages for this app, by full key
+// ("tenancy.workspaces": "Teams"); see kernel.Messages.
+//
+//go:embed overrides/*.json
+var overrides embed.FS
 
 // Modules returns the app's modules.
 func Modules() []kernel.Module {
 	return []kernel.Module{
+		// The app's look: its name and colours, its wording, and (kernel.Shell) its
+		// page frame. Its styles are web/theme/. See docs/guides/new-app.md.
+		kernel.Brand(ui.DefaultBrand),
+		kernel.Messages(overrides, "overrides"),
+
 		// Batteries.
 		telemetry.Module(), // OpenTelemetry traces and metrics; /_dev/traces in development
 		email.Module(),     // Mailer: SMTP, or the dev mailbox at /_dev/mail

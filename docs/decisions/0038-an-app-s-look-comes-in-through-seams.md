@@ -1,0 +1,35 @@
+# 0038. An app's look comes in through seams, not edits
+
+Accepted (after M8, for the first generated app)
+
+## Context
+
+Apps own their copy of the template (0008), so an app *can* restyle by editing `web/styles`, `internal/ui`
+and the manifest. But every edited template file is a conflict on the next template upgrade (0037), and the
+template's name, colours and stack footer were hard-coded in the shell, the manifest and two batteries. The
+first app (Tandem) needed a look of its own on every page, the template's sign-in and settings included.
+
+## Decision
+
+An app's look lives in files the template never edits, and comes in through four seams:
+
+- **Styles:** `web/styles/app.css` declares a `theme` layer after `tokens` and an `app` layer after
+  `components`, importing `web/theme/tokens.css` and `web/theme/app.css`. The template ships both as
+  comments. Token overrides keep the template's names, so its components restyle for free. Fonts and images
+  CSS refers to are copied to `media/` with content-hashed names, served immutable.
+- **Brand:** `kernel.Brand(ui.Brand{Name, ShortName, Mark, Colors})` in `app.go` names the shell, page
+  titles ("Settings · Acme"), `theme-color`, the manifest (now generated, at `/app.webmanifest`), and the
+  `APP_NAME` default for emails and passkey prompts. It applies before any module registers.
+- **Shell:** `kernel.Shell(layout)` replaces the page frame. `ui.Shell` renders through it, so every page,
+  the template's included, gets the app's frame. The default keeps the old header, without the stack footer.
+- **Messages:** `kernel.Messages(fsys, dir)` overrides platform messages by full key
+  (`internal/app/overrides/<locale>.json`). Each key must exist with the same placeholders and plural forms,
+  so an upstream rename fails at boot.
+
+## Consequences
+
+- Restyling an app edits only `web/theme/`, `internal/app/` and the app's own shell package.
+- An app shell must render through `ui.Page` and keep what the platform relies on: `ui.HeaderItems` (account
+  and tenant menus), `ui.CommandPalette` and `<connection-status>`. `ui.DefaultShell` is the reference.
+- Overrides are per locale: a locale's own translation still wins over an override in another.
+- Still open, as backlog items: PNG icons from one SVG, fonts in `make budget`, a branded email layout.

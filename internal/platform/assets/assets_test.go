@@ -162,3 +162,23 @@ func TestServiceWorker(t *testing.T) {
 		t.Fatalf("without sw.js: %d", rec3.Code)
 	}
 }
+
+// Fonts and images the build hashed itself (media/) keep their names, so the
+// URLs CSS refers to work, and are cached for good.
+func TestMediaKeepTheirHashedNames(t *testing.T) {
+	fsys := testFS()
+	fsys["media/display-3F2A9C1B.woff2"] = &fstest.MapFile{Data: []byte("wOF2")}
+	a, err := New(fsys, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const url = "/static/media/display-3F2A9C1B.woff2"
+	if got := a.URL("media/display-3F2A9C1B.woff2"); got != url {
+		t.Fatalf("URL = %s", got)
+	}
+	rec := get(t, a, url, "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" ||
+		!strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("%d %s %s", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"))
+	}
+}

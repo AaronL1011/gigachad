@@ -17,6 +17,9 @@ import (
 type Env struct {
 	Assets *assets.Assets
 	Dev    bool
+	// Brand is the app's name and colours; Shell its page frame (nil: DefaultShell).
+	Brand Brand
+	Shell Layout
 	// Header holds items modules add to the shell header (account menu, tenant switcher).
 	Header []templ.Component
 	// SignIn is the sign-in page's path, or "" when the app has no sign-in.

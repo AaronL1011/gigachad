@@ -254,6 +254,62 @@ func (b *Bundle) Add(namespace string, fsys fs.FS, dir string) error {
 	return nil
 }
 
+// Override replaces registered messages with an app's wording: <locale>.json
+// files in dir of fsys whose keys are full names ("tenancy.workspaces"). Each
+// must be a registered key, plural where it's plural, using only its
+// placeholders. An override in a locale the bundle doesn't cover yet adds it.
+func (b *Bundle) Override(fsys fs.FS, dir string) error {
+	files, err := fs.Glob(fsys, path.Join(dir, "*.json"))
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pending := map[string]map[string]message{}
+	for _, f := range files {
+		locale := strings.TrimSuffix(path.Base(f), ".json")
+		if tag, err := language.Parse(locale); err != nil || tag.String() != locale {
+			return fmt.Errorf("i18n: override %s: name it after a BCP 47 locale (en, de, pt-BR)", f)
+		}
+		raw := map[string]json.RawMessage{}
+		data, err := fs.ReadFile(fsys, f)
+		if err == nil {
+			err = json.Unmarshal(data, &raw)
+		}
+		if err != nil {
+			return fmt.Errorf("i18n: override %s: %w", f, err)
+		}
+		pending[locale] = map[string]message{}
+		for k, v := range raw {
+			msg, err := parseMessage(v)
+			if err != nil {
+				return fmt.Errorf("i18n: override %s: %q: %w", f, k, err)
+			}
+			src, ok := b.msgs[Source][k]
+			switch {
+			case !ok:
+				return fmt.Errorf("i18n: override %s: %q isn't a message (renamed upstream?)", f, k)
+			case src.plural() != msg.plural():
+				return fmt.Errorf("i18n: override %s: %q: plural in one, not the other", f, k)
+			}
+			for _, p := range msg.params {
+				if !slices.Contains(src.params, p) {
+					return fmt.Errorf("i18n: override %s: %q: {%s} isn't one of its placeholders", f, k, p)
+				}
+			}
+			pending[locale][k] = msg
+		}
+	}
+	for locale, msgs := range pending {
+		if b.msgs[locale] == nil {
+			b.msgs[locale] = map[string]message{}
+		}
+		maps.Copy(b.msgs[locale], msgs)
+	}
+	b.reindex()
+	return nil
+}
+
 func (b *Bundle) reindex() {
 	b.tags = []language.Tag{language.MustParse(Source)}
 	for _, l := range slices.Sorted(maps.Keys(b.msgs)) {

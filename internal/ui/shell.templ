@@ -2,20 +2,25 @@ package ui
 
 import "github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 
-// Shell is the app frame: sticky header, main content, footer.
-templ Shell(title string) {
+// DefaultShell is the template's frame: sticky header, main content, footer.
+// An app replaces it with its own Layout (Env.Shell, set with kernel.Shell).
+templ DefaultShell(title string) {
 	@Page(title) {
 		<div class="shell">
 			<header class="shell-header">
 				<div class="center cluster" data-justify="between">
 					<a class="brand" href="/">
-						<img src={ Asset(ctx, "root/icon.svg") } alt="" width="22" height="22"/>
-						bootstrap
+						if m := BrandFrom(ctx).Mark; m != nil {
+							@m
+						} else {
+							<img src={ Asset(ctx, "root/icon.svg") } alt="" width="22" height="22"/>
+						}
+						{ BrandFrom(ctx).Name }
 					</a>
 					<nav class="cluster shell-nav" aria-label={ t(ctx, msg.NavAccount()) }>
 						@CommandPalette()
 						<connection-status>@msg.Online()</connection-status>
-						for _, item := range EnvFrom(ctx).Header {
+						for _, item := range HeaderItems(ctx) {
 							@item
 						}
 					</nav>
@@ -26,7 +31,6 @@ templ Shell(title string) {
 			</main>
 			<footer class="shell-footer">
 				<div class="center cluster">
-					<span>Go · templ · htmx 4 · Web Components · NATS JetStream · SQLite</span>
 					@LanguagePicker()
 				</div>
 			</footer>

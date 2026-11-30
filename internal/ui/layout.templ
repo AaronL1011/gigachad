@@ -17,12 +17,15 @@ templ Page(title string) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 			<meta name="color-scheme" content="light dark"/>
-			<meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)"/>
-			<meta name="theme-color" content="#111114" media="(prefers-color-scheme: dark)"/>
+			<meta name="theme-color" content={ BrandFrom(ctx).Colors.Light } media="(prefers-color-scheme: light)"/>
+			<meta name="theme-color" content={ BrandFrom(ctx).Colors.Dark } media="(prefers-color-scheme: dark)"/>
 			<meta name="htmx-config" content={ htmxConfig }/>
-			<title>{ title }</title>
+			<title>{ pageTitle(ctx, title) }</title>
 			<link rel="icon" href={ Asset(ctx, "root/icon.svg") } type="image/svg+xml"/>
-			<link rel="manifest" href={ Asset(ctx, "app.webmanifest") }/>
+			<link rel="manifest" href={ ManifestPath }/>
+			if HasAsset(ctx, "root/apple-touch-icon.png") {
+				<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+			}
 			<link rel="stylesheet" href={ Asset(ctx, "app.css") }/>
 			@clientMessages()
 			<script src={ Asset(ctx, "reveal.js") }></script>
