@@ -15,6 +15,11 @@ BIN    := bin/app
 NODE_BIN := node_modules/.bin
 
 export CGO_ENABLED ?= 0
+# GOOS and GOARCH pick the target of `make build` only. Everything else (the
+# generators, webbuild, tests) runs here, so it's built for this machine.
+TARGET_OS   := $(GOOS)
+TARGET_ARCH := $(GOARCH)
+unexport GOOS GOARCH
 
 ## —— Start ————————————————————————————————————————————————
 .PHONY: init
@@ -109,8 +114,8 @@ ci: check test budget e2e ## Everything CI runs
 ## —— Ship ——————————————————————————————————————————————————
 .PHONY: build
 build: gen web ## Static, trimmed, CGO-free production binary → bin/app
-	@$(GO) build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/app
-	@echo "built $(BIN) ($$(du -h $(BIN) | cut -f1))"
+	@GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) $(GO) build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/app
+	@echo "built $(BIN) for $$(GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) $(GO) env GOOS)/$$(GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) $(GO) env GOARCH) ($$(du -h $(BIN) | cut -f1))"
 
 .PHONY: run
 run: build ## Build and run the production binary
