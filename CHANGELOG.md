@@ -12,7 +12,9 @@ checked at boot). The default shell loses the stack footer. `cmd/fresh -out` gen
 unpublished checkout. Auth and tenancy pages, emails, toasts and palette commands take their wording from
 messages, so an app can reword them ("workspace" → "household"). Named header items let an app's shell
 place the tenant switcher and account menu. `web/app/app.ts` is the app's own client code. `rank.Move`
-(a move with rank repair, from the example's handler) serves any ranked list. Decision 0038.
+(a move with rank repair, from the example's handler) serves any ranked list. A synced collection can be
+shown in groups (`data-group`, one root per group), and `ui.ToastWith` is a toast with its own markup, such
+as an Undo button. Decision 0038.
 
 ## M8: docs and generation
 

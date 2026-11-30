@@ -264,10 +264,14 @@ function redo(): void {
 
 function apply(op: Op): void {
   const spec: OfflineOp | undefined = specs[op.name as ActionName];
-  const root = spec && document.querySelector<HTMLElement>(`[data-collection="${spec.collection}"]`);
-  if (!spec || !root) return;
+  if (!spec) return;
+  // A collection can be shown in groups (lists by area): one root per group.
+  const roots = [...document.querySelectorAll<HTMLElement>(`[data-collection="${spec.collection}"]`)];
   const id = op.fields[spec.id] || (spec.kind === "insert" ? op.id : "");
-  let item = itemOf(root, id);
+  let item: HTMLElement | null = null;
+  for (const r of roots) item ??= itemOf(r, id);
+  const root = (item?.parentElement as HTMLElement | null) ?? roots.find((r) => inGroup(r, op.fields));
+  if (!root) return;
   switch (spec.kind) {
     case "insert":
       if (!item) {
@@ -313,6 +317,14 @@ function undo(): void {
   saved.clear();
   for (const root of reordered) serverOrder(root);
   reordered.clear();
+}
+
+/** Whether a new item with these fields belongs in root: data-group="field=value", or any without one. */
+function inGroup(root: HTMLElement, fields: Record<string, string>): boolean {
+  const group = root.dataset.group;
+  if (!group) return true;
+  const [field = "", value = ""] = group.split("=", 2);
+  return (fields[field] ?? "") === value;
 }
 
 function itemOf(root: HTMLElement, id: string): HTMLElement | null {

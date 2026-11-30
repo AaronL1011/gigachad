@@ -31,6 +31,15 @@ templ ToastPartial(kind, text string) {
 	</hx-partial>
 }
 
+// ToastWith is a toast with markup of its own, such as a message and an Undo
+// button (an ActionForm). Deliver it in an <hx-partial hx-target="#toasts"
+// hx-swap="beforeend">, as ToastPartial does.
+templ ToastWith(kind string) {
+	@toastFrame(kind) {
+		{ children... }
+	}
+}
+
 templ toastFrame(kind string) {
 	<div class="toast" data-kind={ kind } role={ toastRole(kind) }>
 		<div class="toast-body">

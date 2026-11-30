@@ -29,6 +29,10 @@ import templruntime "github.com/a-h/templ/runtime"
 //   - data-order names the field the server sorts by (then data-id), so pending
 //     moves can be undone.
 //   - The prototype is one item rendered with ProtoID, cloned for new items.
+//   - A collection shown in groups (lists under their areas) has one root per
+//     group, each with data-group="field=value": a new item goes into the root
+//     whose value its field has (a root without data-group takes any). Changes
+//     and moves apply in whichever root holds the item; moves stay within it.
 
 // Prototype renders the template new items of collection are cloned from.
 func Prototype(collection string) templ.Component {
@@ -56,7 +60,7 @@ func Prototype(collection string) templ.Component {
 		var templ_7745c5c3_Var2 string
 		templ_7745c5c3_Var2, templ_7745c5c3_Err = templruntime.NewAttributeExpression(collection).Resolve(ctx)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/synced.templ`, Line: 26, Col: 38}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/synced.templ`, Line: 30, Col: 38}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var2)
 		if templ_7745c5c3_Err != nil {
@@ -69,7 +73,7 @@ func Prototype(collection string) templ.Component {
 		var templ_7745c5c3_Var3 string
 		templ_7745c5c3_Var3, templ_7745c5c3_Err = templruntime.NewAttributeExpression(ProtoID.String()).Resolve(ctx)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/synced.templ`, Line: 26, Col: 73}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/ui/synced.templ`, Line: 30, Col: 73}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var3)
 		if templ_7745c5c3_Err != nil {
