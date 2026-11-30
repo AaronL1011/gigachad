@@ -416,6 +416,14 @@ func (p *Page) Goto(path string) *Page {
 	return p
 }
 
+// Reveal opens the menus (<details>) around the element matching sel, so it can
+// be clicked: an app's shell may tuck the account items into one.
+func (p *Page) Reveal(sel string) *Page {
+	p.t.Helper()
+	p.JS(`(s) => { for (let d = document.querySelector(s)?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true }`, sel)
+	return p
+}
+
 // Click clicks the centre of the element matching sel with the mouse. Unlike
 // rod's MustClick it uses no page script, so it works with JavaScript off.
 func (p *Page) Click(sel string) *Page {

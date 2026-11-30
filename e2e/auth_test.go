@@ -31,7 +31,7 @@ func TestMagicLinkSignIn(t *testing.T) {
 	p.MustElementR("button", "Continue").MustClick()
 	p.Wait("new user → /workspaces", func() bool { return p.Path() == "/workspaces" && signedIn(p) })
 	p.MustElement(`input[name=name]`).MustInput("Acme")
-	p.MustElementR("button", "^Create$").MustClick()
+	p.MustElement(`form[action="/workspaces"] button`).MustClick()
 	p.Wait("back on /example in Acme", func() bool { return p.Path() == "/example" && p.Has("Acme") })
 	p.Live()
 }
@@ -56,14 +56,14 @@ func TestPasskeys(t *testing.T) {
 	add.MustClick()
 	p.Wait("passkey listed", func() bool { return p.Count(`form[action="/account/passkeys/remove"]`) == 1 })
 
-	p.MustElementR("form[action='/auth/logout'] button", "Sign out").MustClick()
+	p.Reveal(`form[action="/auth/logout"]`).MustElement(`form[action="/auth/logout"] button`).MustClick()
 	// The virtual authenticator confirms at once, so Chrome completes the
 	// conditional (autofill) request as soon as the login page loads.
 	p.Wait("signed in again by autofill", func() bool { return p.Path() == "/" && signedIn(p) })
 
 	// The button, where the browser offers no autofill.
 	p.MustEvalOnNewDocument(`PublicKeyCredential.isConditionalMediationAvailable = async () => false`)
-	p.MustElementR("form[action='/auth/logout'] button", "Sign out").MustClick()
+	p.Reveal(`form[action="/auth/logout"]`).MustElement(`form[action="/auth/logout"] button`).MustClick()
 	p.Wait("signed out", func() bool { return p.Path() == "/login" })
 	p.MustWaitLoad()
 	p.MustElementR("passkey-login button", "passkey").MustClick()
@@ -76,7 +76,7 @@ func TestBackForwardStaysLive(t *testing.T) {
 	app := e2e.Start(t)
 	p := app.Member(t, "alice@example.com", "Acme").Motion()
 	p.Goto("/example").Live()
-	p.MustElement(`a.btn[href="/account"]`).MustClick() // (the palette has one too, hidden)
+	p.Reveal(`a.btn[href="/account"]`).MustElement(`a.btn[href="/account"]`).MustClick() // (the palette has one too, hidden)
 	p.Wait("on /account", func() bool { return p.Path() == "/account" })
 	p.MustNavigateBack()
 	p.Wait("back on /example", func() bool { return p.Path() == "/example" })

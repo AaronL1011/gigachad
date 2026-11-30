@@ -47,7 +47,7 @@ func TestLanguagePicker(t *testing.T) {
 	app := e2e.Start(t)
 	p := app.Member(t, "alice@example.com", "Acme")
 	p.Goto("/example").Live()
-	p.JS(`() => document.querySelector('select[name=lang]').closest('details')?.setAttribute('open', '')`)
+	p.Reveal(`select[name=lang]`)
 	p.MustElement(`select[name=lang]`).MustSelect("Deutsch")
 	p.Wait("German", func() bool { return p.JS(`() => document.documentElement.lang`).Str() == "de" })
 	p.Live()
