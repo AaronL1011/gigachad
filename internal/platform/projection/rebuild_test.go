@@ -3,6 +3,7 @@ package projection_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/jobs"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kerneltest"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/projection"
@@ -22,7 +24,12 @@ type titles struct {
 	files fstest.MapFS
 	mu    sync.Mutex
 	seen  map[string]bool // note IDs the reactor has handled
+	early int             // times the reactor found the jobs queue not yet started
 }
+
+// remembered is the job the reactor queues for each note: catching up on start, it
+// needs the queue running.
+type remembered struct{ Note string }
 
 func newTitles(migrations ...string) *titles {
 	t := &titles{files: fstest.MapFS{}, seen: map[string]bool{}}
@@ -40,9 +47,17 @@ func (m *titles) module() kernel.Module {
 			_, err := tx.ExecContext(ctx, `INSERT INTO titles (id, title) VALUES (?, ?)`, e.Data.NoteID.String(), e.Data.Title)
 			return err
 		})
-		reactor.On(k.Reactors, "titles-seen", func(_ context.Context, e catalog.Event[example.NoteCreated]) error {
+		jobs.Define(k.Jobs, "titles.remembered.v1", func(context.Context, jobs.Job[remembered]) error { return nil })
+		reactor.On(k.Reactors, "titles-seen", func(ctx context.Context, e catalog.Event[example.NoteCreated]) error {
+			_, err := k.Jobs.Enqueue(ctx, remembered{Note: e.Data.NoteID.String()})
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			if errors.Is(err, jobs.ErrNotStarted) {
+				m.early++
+			}
+			if err != nil {
+				return err
+			}
 			m.seen[e.Data.NoteID.String()] = true
 			return nil
 		}, reactor.FromStart())
@@ -80,6 +95,9 @@ func TestAddedModuleSeesEarlierEvents(t *testing.T) {
 	}
 	h.MustDo(t, "notes.create.v1", map[string]any{"title": "three"})
 	waitFor(t, func() bool { return count(t, h) == 3 && m.reacted() == 3 })
+	if m.early != 0 {
+		t.Errorf("the reactor ran before the jobs queue %d times", m.early)
+	}
 	h.Stop(t)
 
 	// Once rebuilt, a restart replays nothing again (a second insert would fail).

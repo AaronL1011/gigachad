@@ -590,10 +590,11 @@ func (k *Kernel) Start(ctx context.Context) error {
 	if err := k.Projector.Start(core, el); err != nil {
 		return fail(err)
 	}
-	if err := k.Reactors.Start(core, el); err != nil {
+	// Jobs before reactors: a reactor catching up on start may enqueue or schedule.
+	if err := k.Jobs.Start(core, b.JS); err != nil {
 		return fail(err)
 	}
-	if err := k.Jobs.Start(core, b.JS); err != nil {
+	if err := k.Reactors.Start(core, el); err != nil {
 		return fail(err)
 	}
 	if k.Presence, err = presence.Start(core, b.JS, k.Config.Node, k.Log, k.Stream.Present); err != nil {

@@ -26,7 +26,8 @@ The zone database is embedded in the binary. `ui.Ref` shows a thing's name somew
 `ui.Renamed` partial renames every reference on a page.
 
 Fixes: a control's own request (a live preview as you type) no longer resets its `data-reset` form, and
-signing out of a page with a stream no longer lands on "/" when the stream's reset overtook the redirect.
+signing out of a page with a stream no longer lands on "/" when the stream's reset overtook the redirect. The jobs queue starts before reactors, so a reactor catching up on start can schedule
+a job.
 
 ## M8: docs and generation
 
