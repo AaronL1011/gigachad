@@ -48,7 +48,9 @@ go run ./cmd/fresh -module example.com/acme -out ../acme -init-only
     `web/theme/app.css` holds your components. Fonts and images go beside them, referenced with `url()`.
   - **Shell:** add `kernel.Shell(yourshell.Layout)` to replace the header and footer on every page, the
     template's own included. Render through `ui.Page`, and keep `ui.HeaderItems`, `ui.CommandPalette` and
-    `<connection-status>`; `ui.DefaultShell` in `internal/ui/shell.templ` is the reference.
+    `<connection-status>`; `ui.DefaultShell` in `internal/ui/shell.templ` is the reference. To place the
+    tenant switcher or the account menu yourself, take them with `ui.HeaderItem(ctx, "tenant")` and
+    `"account"`, and skip them in `ui.HeaderItems(ctx, "tenant", "account")`.
   - **Wording:** `internal/app/overrides/<locale>.json` replaces platform messages by full key
     (`"tenancy.workspaces": "Teams"`). A key that no longer exists fails at boot.
   - **Icons:** `web/static/root/icon.svg`, plus `icon-192.png`, `icon-512.png`, `icon-maskable.png` and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 
 	"github.com/a-h/templ"
 )
@@ -95,9 +96,39 @@ func Shell(title string) templ.Component {
 	})
 }
 
-// HeaderItems are what modules add to the shell header (the account menu, the
-// tenant switcher). An app's shell renders them where it likes.
-func HeaderItems(ctx context.Context) []templ.Component { return EnvFrom(ctx).Header }
+// HeaderItems are what modules add to the shell header, in order, less any named
+// in skip (an app's shell that places those itself, with HeaderItem).
+func HeaderItems(ctx context.Context, skip ...string) []templ.Component {
+	var out []templ.Component
+	for _, c := range EnvFrom(ctx).Header {
+		if n, ok := c.(named); ok && slices.Contains(skip, n.name) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// HeaderItem is the header item added under name (Named), or nil. The
+// batteries name theirs: "tenant" (the switcher) and "account" (who's signed
+// in, and signing out).
+func HeaderItem(ctx context.Context, name string) templ.Component {
+	for _, c := range EnvFrom(ctx).Header {
+		if n, ok := c.(named); ok && n.name == name {
+			return n
+		}
+	}
+	return nil
+}
+
+// Named names a header item (k.AddHeader(50, ui.Named("tenant", c))), so an
+// app's shell can put it somewhere of its own.
+func Named(name string, c templ.Component) templ.Component { return named{name, c} }
+
+type named struct {
+	name string
+	templ.Component
+}
 
 // pageTitle is a page's <title>: "Settings · Acme", or just the app's name.
 func pageTitle(ctx context.Context, title string) string {

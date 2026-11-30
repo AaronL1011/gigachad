@@ -2,6 +2,7 @@ package kernel_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -22,6 +23,9 @@ func acmeShell(title string) templ.Component {
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 		children := templ.GetChildren(ctx)
 		frame := templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
+			if ui.HeaderItem(ctx, "acme") == nil || len(ui.HeaderItems(ctx, "acme")) != 0 {
+				return errors.New("the named header item isn't found by name, or isn't skipped")
+			}
 			_, _ = io.WriteString(w, `<div id="acme-shell">`)
 			if err := children.Render(ctx, w); err != nil {
 				return err
@@ -34,6 +38,7 @@ func acmeShell(title string) templ.Component {
 }
 
 var hello = kernel.ModuleFunc{ID: "hello", Fn: func(k *kernel.Kernel) error {
+	k.AddHeader(1, ui.Named("acme", templ.Raw("<b>acme</b>")))
 	k.HandleFunc("GET /hello", func(w http.ResponseWriter, r *http.Request) {
 		page := templ.WithChildren(r.Context(), templ.Raw("<p>hi</p>"))
 		httpx.Render(w, r.WithContext(page), http.StatusOK, ui.Shell("Hello"))

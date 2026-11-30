@@ -74,7 +74,7 @@ func Module() kernel.Module {
 		k.Scope = t.scope
 		k.Roles = t.role
 		k.NoTenantPath = WorkspacesPath
-		k.AddHeader(50, switcher(t))
+		k.AddHeader(50, ui.Named("tenant", switcher(t)))
 		k.AddCommand(ui.Command{Label: msg.CommandSettings().Key, Href: SettingsPath, Group: msg.CommandGoTo().Key, Keywords: "members invite roles",
 			If: func(p identity.Principal) bool { return p.InTenant() }})
 		k.AddCommand(ui.Command{Label: msg.SwitchWorkspace().Key, Href: WorkspacesPath, Group: msg.CommandGoTo().Key, Keywords: "tenant new create",

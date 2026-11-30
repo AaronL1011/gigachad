@@ -31,5 +31,7 @@ An app's look lives in files the template never edits, and comes in through four
 - Restyling an app edits only `web/theme/`, `internal/app/` and the app's own shell package.
 - An app shell must render through `ui.Page` and keep what the platform relies on: `ui.HeaderItems` (account
   and tenant menus), `ui.CommandPalette` and `<connection-status>`. `ui.DefaultShell` is the reference.
+  Header items can be named (`ui.Named`), so a shell can place the batteries' "tenant" and "account" items
+  itself.
 - Overrides are per locale: a locale's own translation still wins over an override in another.
 - Still open, as backlog items: PNG icons from one SVG, fonts in `make budget`, a branded email layout.
