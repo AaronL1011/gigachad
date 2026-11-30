@@ -41,16 +41,19 @@ func TestRoutineFromItsPage(t *testing.T) {
 	}
 }
 
-// Picking a language in the footer switches the page, and the next ones.
+// Picking a language switches the page, and the next ones. The picker is in the
+// footer, or in a menu of an app's own shell (opened first).
 func TestLanguagePicker(t *testing.T) {
 	app := e2e.Start(t)
 	p := app.Member(t, "alice@example.com", "Acme")
 	p.Goto("/example").Live()
+	p.JS(`() => document.querySelector('select[name=lang]').closest('details')?.setAttribute('open', '')`)
 	p.MustElement(`select[name=lang]`).MustSelect("Deutsch")
 	p.Wait("German", func() bool { return p.JS(`() => document.documentElement.lang`).Str() == "de" })
 	p.Live()
 	p.Shot("de")
-	if !p.Has("Noch keine Notizen.") || !p.Has("Abmelden") {
+	signOut := p.JS(`() => document.querySelector('form[action="/auth/logout"] button').textContent.trim()`).Str()
+	if !p.Has("Noch keine Notizen.") || signOut != "Abmelden" {
 		t.Fatal("the page isn't in German")
 	}
 	// Strings made in the browser too: the confirm dialog's.
