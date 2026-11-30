@@ -3,68 +3,69 @@ package auth
 import (
 	"context"
 
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/ui"
 )
 
 templ loginPage(passkeys bool, next, email, problem string) {
-	@ui.Shell("Sign in") {
+	@ui.Shell(i18n.T(ctx, msg.SignIn())) {
 		<section class="stack narrow" data-gap="m">
-			<p class="eyebrow">Welcome</p>
-			<h1>Sign in</h1>
+			<p class="eyebrow">@msg.LoginEyebrow()</p>
+			<h1>@msg.SignIn()</h1>
 			if passkeys {
 				<passkey-login data-next={ next }>
-					<button class="btn primary full" type="button" hidden>Sign in with a passkey</button>
+					<button class="btn primary full" type="button" hidden>@msg.LoginPasskey()</button>
 					<p class="muted" role="status" hidden></p>
 				</passkey-login>
 			}
 			<form class="stack" data-gap="s" method="post" action="/auth/magic">
 				<input type="hidden" name="next" value={ next }/>
-				<label for="email">Email</label>
-				<input id="email" class="input" type="email" name="email" value={ email } required autocomplete="username webauthn" placeholder="you@example.com"/>
+				<label for="email">@msg.LoginEmail()</label>
+				<input id="email" class="input" type="email" name="email" value={ email } required autocomplete="username webauthn" placeholder={ i18n.T(ctx, msg.LoginEmailPlaceholder()) }/>
 				if problem != "" {
 					<p class="alert" role="alert">{ problem }</p>
 				}
-				<button class="btn full">Email me a sign-in link</button>
+				<button class="btn full">@msg.LoginSendLink()</button>
 			</form>
-			<p class="muted">New here? The link creates your account. Add a passkey afterwards for one-tap sign-in.</p>
+			<p class="muted">@msg.LoginNewHere()</p>
 		</section>
 	}
 }
 
 templ checkEmailPage(email string, dev bool) {
-	@ui.Shell("Check your email") {
+	@ui.Shell(i18n.T(ctx, msg.CheckTitle())) {
 		<section class="stack narrow prose" data-gap="m">
-			<p class="eyebrow">Almost there</p>
-			<h1>Check your email</h1>
-			<p>We sent a sign-in link to <strong>{ email }</strong>. It works once, for 15 minutes.</p>
+			<p class="eyebrow">@msg.CheckEyebrow()</p>
+			<h1>@msg.CheckTitle()</h1>
+			<p>@msg.CheckSent(email)</p>
 			if dev {
-				<p><a class="btn" href="/_dev/mail">Open the dev mailbox</a></p>
+				<p><a class="btn" href="/_dev/mail">@msg.CheckDevMailbox()</a></p>
 			}
-			<p><a href="/login">Use a different address</a></p>
+			<p><a href="/login">@msg.CheckOtherAddress()</a></p>
 		</section>
 	}
 }
 
 templ confirmPage(email, token string) {
-	@ui.Shell("Sign in") {
+	@ui.Shell(i18n.T(ctx, msg.SignIn())) {
 		<section class="stack narrow" data-gap="m">
-			<p class="eyebrow">One more step</p>
-			<h1>Sign in as { email }?</h1>
+			<p class="eyebrow">@msg.ConfirmEyebrow()</p>
+			<h1>@msg.ConfirmTitle(email)</h1>
 			<form method="post" action="/auth/magic/confirm">
 				<input type="hidden" name="t" value={ token }/>
-				<button class="btn primary full" autofocus>Continue</button>
+				<button class="btn primary full" autofocus>@msg.ConfirmContinue()</button>
 			</form>
 		</section>
 	}
 }
 
 templ expiredPage() {
-	@ui.Shell("Link expired") {
+	@ui.Shell(i18n.T(ctx, msg.ExpiredTitle())) {
 		<section class="stack narrow prose" data-gap="m">
-			<h1>That link has expired</h1>
-			<p>Sign-in links work once and only for 15 minutes.</p>
-			<p><a class="btn primary" href="/login">Get a new link</a></p>
+			<h1>@msg.ExpiredHeading()</h1>
+			<p>@msg.ExpiredBody()</p>
+			<p><a class="btn primary" href="/login">@msg.ExpiredNewLink()</a></p>
 		</section>
 	}
 }
@@ -78,67 +79,67 @@ type account struct {
 }
 
 templ accountPage(a account) {
-	@ui.Shell("Account") {
+	@ui.Shell(i18n.T(ctx, msg.Account())) {
 		<section class="stack" data-gap="l">
 			<div class="stack" data-gap="2xs">
-				<p class="eyebrow">Account</p>
+				<p class="eyebrow">@msg.Account()</p>
 				<h1>{ a.Email }</h1>
-				if msg := noticeText(a.Notice); msg != "" {
-					<p class="notice" role="status">{ msg }</p>
+				if n := noticeText(ctx, a.Notice); n != "" {
+					<p class="notice" role="status">{ n }</p>
 				}
 			</div>
 			<form class="stack card" data-gap="s" method="post" action="/account/name">
-				<label for="name">Display name</label>
+				<label for="name">@msg.AccountDisplayName()</label>
 				<div class="cluster">
-					<input id="name" class="input grow" name="name" value={ a.Name } maxlength="100" placeholder="How others see you" autocomplete="name"/>
-					<button class="btn">Save</button>
+					<input id="name" class="input grow" name="name" value={ a.Name } maxlength="100" placeholder={ i18n.T(ctx, msg.AccountDisplayNamePlaceholder()) } autocomplete="name"/>
+					<button class="btn">@msg.AccountSave()</button>
 				</div>
 			</form>
 			<div class="stack card" data-gap="s">
-				<h2>Passkeys</h2>
+				<h2>@msg.AccountPasskeys()</h2>
 				if len(a.Passkeys) == 0 {
-					<p class="muted">No passkeys yet. Add one to sign in with your fingerprint, face or device PIN.</p>
+					<p class="muted">@msg.AccountNoPasskeys()</p>
 				}
 				<ul class="stack" data-gap="2xs" role="list">
 					for _, k := range a.Passkeys {
 						<li class="cluster" data-justify="between">
 							<span>
 								{ k.Name }
-								<span class="muted">· added { k.Created }</span>
+								<span class="muted">· @msg.AccountAdded(k.Created)</span>
 								if k.LastUsed != "" {
-									<span class="muted">· last used { k.LastUsed }</span>
+									<span class="muted">· @msg.AccountLastUsed(k.LastUsed)</span>
 								}
 							</span>
 							<form method="post" action="/account/passkeys/remove">
 								<input type="hidden" name="id" value={ k.ID }/>
-								<button class="btn ghost">Remove</button>
+								<button class="btn ghost">@msg.AccountRemove()</button>
 							</form>
 						</li>
 					}
 				</ul>
 				if a.PasskeysOn {
 					<passkey-register>
-						<button class="btn" type="button" hidden>Add a passkey</button>
+						<button class="btn" type="button" hidden>@msg.AccountAddPasskey()</button>
 						<p class="muted" role="status" hidden></p>
 					</passkey-register>
 				}
 			</div>
 			<div class="stack card" data-gap="s">
-				<h2>Sessions</h2>
+				<h2>@msg.AccountSessions()</h2>
 				<ul class="stack" data-gap="2xs" role="list">
 					for _, s := range a.Sessions {
 						<li class="cluster" data-justify="between">
 							<span>
-								{ orUnknown(s.Agent) }
-								<span class="muted">· active { s.Seen.Format("2 Jan 15:04") }</span>
+								{ orUnknown(ctx, s.Agent) }
+								<span class="muted">· @msg.AccountActive(s.Seen.Format("2 Jan 15:04"))</span>
 								if s.ID == a.Current {
-									<strong>· this device</strong>
+									<strong>· @msg.AccountThisDevice()</strong>
 								}
 							</span>
 							if s.ID != a.Current {
 								<form method="post" action="/account/sessions/revoke">
 									<input type="hidden" name="id" value={ s.ID }/>
-									<button class="btn ghost">Sign out</button>
+									<button class="btn ghost">@msg.SignOut()</button>
 								</form>
 							}
 						</li>
@@ -147,28 +148,32 @@ templ accountPage(a account) {
 				if len(a.Sessions) > 1 {
 					<form method="post" action="/account/sessions/revoke">
 						<input type="hidden" name="id" value="others"/>
-						<button class="btn">Sign out everywhere else</button>
+						<button class="btn">@msg.AccountSignOutOthers()</button>
 					</form>
 				}
 			</div>
 			<form method="post" action="/auth/logout">
-				<button class="btn ghost">Sign out</button>
+				<button class="btn ghost">@msg.SignOut()</button>
 			</form>
 		</section>
 	}
 }
 
-func noticeText(n string) string {
-	return map[string]string{
-		"saved": "Saved.", "removed": "Passkey removed.", "signed-out": "Signed out.",
-		"not_found": "That no longer exists.", "conflict": "That changed meanwhile. Try again.",
-		"invalid": "That wasn't valid.", "internal": "Something went wrong.",
+func noticeText(ctx context.Context, n string) string {
+	m, ok := map[string]i18n.Msg{
+		"saved": msg.NoticeSaved(), "removed": msg.NoticeRemoved(), "signed-out": msg.NoticeSignedOut(),
+		"not_found": msg.NoticeNotFound(), "conflict": msg.NoticeConflict(),
+		"invalid": msg.NoticeInvalid(), "internal": msg.NoticeInternal(),
 	}[n]
+	if !ok {
+		return ""
+	}
+	return i18n.T(ctx, m)
 }
 
-func orUnknown(s string) string {
+func orUnknown(ctx context.Context, s string) string {
 	if s == "" {
-		return "Unknown device"
+		return i18n.T(ctx, msg.AccountUnknownDevice())
 	}
 	return s
 }
@@ -189,21 +194,23 @@ func (a *Auth) label(ctx context.Context, actor string) string {
 	if u, err := a.User(ctx, actor); err == nil {
 		return u.Label()
 	}
-	return "Account"
+	return i18n.T(ctx, msg.Account())
 }
 
 // ---- Email ----
 templ magicEmailText(app, link string) {
-	Sign in to { app }:{ "\n\n" }{ link }{ "\n\n" }The link works once, for 15 minutes. If you didn't ask for it, ignore this email.
+	@msg.EmailSignInTo(app)
+	{ "\n\n" }{ link }{ "\n\n" }
+	@msg.EmailOnce()
 }
 
 templ magicEmailHTML(app, link string) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<body style="font-family:system-ui,sans-serif;line-height:1.5;color:#111;padding:24px">
-			<p>Sign in to <strong>{ app }</strong>:</p>
-			<p><a href={ templ.SafeURL(link) } style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none">Sign in</a></p>
-			<p style="color:#666;font-size:14px">The link works once, for 15 minutes. If you didn't ask for it, ignore this email.</p>
+			<p>@msg.EmailSignInTo(app)</p>
+			<p><a href={ templ.SafeURL(link) } style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none">@msg.EmailButton()</a></p>
+			<p style="color:#666;font-size:14px">@msg.EmailOnce()</p>
 		</body>
 	</html>
 }

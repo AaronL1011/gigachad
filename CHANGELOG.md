@@ -9,7 +9,8 @@ From the first generated app (Tandem): `web/theme/` style layers (with fonts and
 `kernel.Brand` (name and colours in the shell, titles, a generated manifest, emails and passkey prompts),
 `kernel.Shell` (an app-owned frame for every page), and `kernel.Messages` (overrides of platform wording,
 checked at boot). The default shell loses the stack footer. `cmd/fresh -out` generates a real app from an
-unpublished checkout. Decision 0038.
+unpublished checkout. Auth and tenancy pages, emails, toasts and palette commands take their wording from
+messages, so an app can reword them ("workspace" → "household"). Decision 0038.
 
 ## M8: docs and generation
 

@@ -151,17 +151,17 @@ func register(c *catalog.Catalog, h *handlers) {
 	catalog.DefineAction(c, "tenancy.create.v1", h.create, catalog.Internal(),
 		catalog.Doc("Create a tenant owned by the caller"))
 	catalog.DefineAction(c, "tenancy.rename.v1", h.rename, catalog.Allow(Managers...),
-		catalog.Doc("Rename the current tenant"), catalog.Success("Workspace renamed"))
+		catalog.Doc("Rename the current tenant"), catalog.Success(msg.DoneRenamed().Key))
 	catalog.DefineAction(c, "tenancy.invite.v1", h.invite, catalog.Allow(Managers...), catalog.RateLimit(30, time.Hour),
-		catalog.Doc("Invite someone to the current tenant by email"), catalog.Success("Invite sent"))
+		catalog.Doc("Invite someone to the current tenant by email"), catalog.Success(msg.DoneInvited().Key))
 	catalog.DefineAction(c, "tenancy.revoke_invite.v1", h.revokeInvite, catalog.Allow(Managers...),
-		catalog.Doc("Withdraw a pending invite"), catalog.Success("Invite withdrawn"))
+		catalog.Doc("Withdraw a pending invite"), catalog.Success(msg.DoneInviteWithdrawn().Key))
 	catalog.DefineAction(c, "tenancy.accept_invite.v1", h.acceptInvite, catalog.Internal(),
 		catalog.Doc("Join a tenant through an invite"))
 	catalog.DefineAction(c, "tenancy.set_role.v1", h.setRole, catalog.Allow(Managers...),
-		catalog.Doc("Change a member's role"), catalog.Success("Role changed"))
+		catalog.Doc("Change a member's role"), catalog.Success(msg.DoneRoleChanged().Key))
 	catalog.DefineAction(c, "tenancy.remove_member.v1", h.removeMember, catalog.Allow(Managers...),
-		catalog.Doc("Remove a member from the current tenant"), catalog.Success("Member removed"))
+		catalog.Doc("Remove a member from the current tenant"), catalog.Success(msg.DoneMemberRemoved().Key))
 	catalog.DefineAction(c, "tenancy.leave.v1", h.leave, catalog.Allow(Everyone...),
 		catalog.Doc("Leave the current tenant"))
 

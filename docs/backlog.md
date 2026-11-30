@@ -15,6 +15,8 @@ that found it. Take items from here, and remove them when they're fixed.
   (Tandem)
 - `make budget` doesn't count fonts, and nothing preloads them. (Tandem)
 - Emails have no HTML layout an app can brand; each battery writes its own. (Tandem)
+- The agent, telemetry and dev-mailbox pages still hard-code their English; auth and tenancy are in messages,
+  and German covers few of their keys. (Tandem)
 
 **Offline**
 - Background Sync is Chromium-only; elsewhere the outbox flushes when a page is open. (M4)

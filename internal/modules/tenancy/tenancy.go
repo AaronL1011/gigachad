@@ -26,6 +26,7 @@ import (
 	"github.com/aaronl1011/bootstrap-template/internal/modules/tenancy/store"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
@@ -74,9 +75,9 @@ func Module() kernel.Module {
 		k.Roles = t.role
 		k.NoTenantPath = WorkspacesPath
 		k.AddHeader(50, switcher(t))
-		k.AddCommand(ui.Command{Label: "Workspace settings", Href: SettingsPath, Group: "Go to", Keywords: "members invite roles",
+		k.AddCommand(ui.Command{Label: msg.CommandSettings().Key, Href: SettingsPath, Group: msg.CommandGoTo().Key, Keywords: "members invite roles",
 			If: func(p identity.Principal) bool { return p.InTenant() }})
-		k.AddCommand(ui.Command{Label: "Switch workspace", Href: WorkspacesPath, Group: "Go to", Keywords: "tenant new create",
+		k.AddCommand(ui.Command{Label: msg.SwitchWorkspace().Key, Href: WorkspacesPath, Group: msg.CommandGoTo().Key, Keywords: "tenant new create",
 			If: func(p identity.Principal) bool { return p.Authenticated() }})
 
 		k.Handle("GET "+WorkspacesPath, k.RequireUser(http.HandlerFunc(t.workspacesPage)))
@@ -188,7 +189,7 @@ func (t *tenancy) switchTo(w http.ResponseWriter, r *http.Request) {
 		_, err = t.q.GetMember(ctx, store.GetMemberParams{TenantID: tid, Actor: p.Actor})
 	}
 	if err != nil {
-		httpx.Render(w, r, http.StatusNotFound, ui.ActionErrorPage(catalog.NotFound("You're not a member of that workspace."), WorkspacesPath))
+		httpx.Render(w, r, http.StatusNotFound, ui.ActionErrorPage(catalog.NotFound(i18n.T(ctx, msg.NotAMember())), WorkspacesPath))
 		return
 	}
 	t.remember(w, tid)
@@ -271,18 +272,18 @@ func (t *tenancy) accept(w http.ResponseWriter, r *http.Request) {
 func (t *tenancy) checkInvite(ctx context.Context, r *http.Request, p identity.Principal) (store.GetInviteRow, string, string) {
 	iid, err := id.Parse(r.PathValue("id"))
 	if err != nil {
-		return store.GetInviteRow{}, "", "This invite link isn't valid."
+		return store.GetInviteRow{}, "", i18n.T(ctx, msg.InviteBadLink())
 	}
 	inv, err := t.q.GetInvite(ctx, iid)
 	if err != nil {
-		return inv, "", "This invite was withdrawn or already used."
+		return inv, "", i18n.T(ctx, msg.InviteGone())
 	}
 	if inv.ExpiresAt <= stamp(time.Now()) {
-		return inv, "", "This invite has expired. Ask for a new one."
+		return inv, "", i18n.T(ctx, msg.InviteExpired())
 	}
 	u, err := t.k.Users.User(ctx, p.Actor)
 	if err != nil || normalizeEmail(u.Email) != inv.Email {
-		return inv, u.Email, "This invite is for " + inv.Email + ". Sign in with that address to accept it."
+		return inv, u.Email, i18n.T(ctx, msg.InviteOtherEmail(inv.Email))
 	}
 	return inv, u.Email, ""
 }
@@ -300,16 +301,16 @@ func (t *tenancy) mailInvite(ctx context.Context, e catalog.Event[InviteSent]) e
 		from = u.Label()
 	}
 	link := t.k.Config.PublicURL.JoinPath("/invites", url.PathEscape(inv.ID.String())).String()
-	html, err := mail.Render(ctx, inviteEmailHTML(from, inv.TenantName, string(inv.Role), link))
+	html, err := mail.Render(ctx, inviteEmailHTML(from, inv.TenantName, roleName(ctx, inv.Role), link))
 	if err != nil {
 		return err
 	}
-	text, err := mail.Render(ctx, inviteEmailText(from, inv.TenantName, string(inv.Role), link))
+	text, err := mail.Render(ctx, inviteEmailText(from, inv.TenantName, roleName(ctx, inv.Role), link))
 	if err != nil {
 		return err
 	}
 	return t.k.Mailer.Send(ctx, mail.Message{
-		To: inv.Email, Subject: from + " invited you to " + inv.TenantName, Text: text, HTML: html, Tag: "tenancy.invite",
+		To: inv.Email, Subject: i18n.T(ctx, msg.EmailSubject(from, inv.TenantName)), Text: text, HTML: html, Tag: "tenancy.invite",
 	})
 }
 

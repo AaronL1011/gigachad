@@ -8,6 +8,8 @@ import (
 
 // Command is an entry in the command palette.
 type Command struct {
+	// Label and Group are message keys (msg.X().Key), so apps can reword and
+	// translate them, or plain text.
 	Label    string
 	Href     string
 	Group    string // shown beside the label, e.g. "Go to" or "Notes"

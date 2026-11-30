@@ -11,26 +11,26 @@ import (
 )
 
 templ workspacesPage(ms []store.ListMembershipsRow, invites []store.ListInvitesForEmailRow, current, next string) {
-	@ui.Shell("Workspaces") {
+	@ui.Shell(i18n.T(ctx, msg.Workspaces())) {
 		<section class="stack narrow" data-gap="l">
 			<div class="stack" data-gap="2xs">
-				<p class="eyebrow">Workspaces</p>
+				<p class="eyebrow">@msg.Workspaces()</p>
 				<h1>
 					if len(ms) == 0 {
-						Create your workspace
+						@msg.ListCreateFirst()
 					} else {
-						Your workspaces
+						@msg.ListYours()
 					}
 				</h1>
 			</div>
 			if len(invites) > 0 {
 				<div class="stack card" data-gap="s">
-					<h2>Invitations</h2>
+					<h2>@msg.ListInvitations()</h2>
 					<ul class="rows stack" data-gap="2xs" role="list">
 						for _, inv := range invites {
 							<li class="cluster" data-justify="between">
-								<span>{ inv.TenantName } <span class="muted">· as { string(inv.Role) }</span></span>
-								<a class="btn primary" href={ templ.SafeURL("/invites/" + inv.ID.String()) }>Review</a>
+								<span>{ inv.TenantName } <span class="muted">· @msg.ListAsRole(roleName(ctx, inv.Role))</span></span>
+								<a class="btn primary" href={ templ.SafeURL("/invites/" + inv.ID.String()) }>@msg.ListReview()</a>
 							</li>
 						}
 					</ul>
@@ -40,14 +40,14 @@ templ workspacesPage(ms []store.ListMembershipsRow, invites []store.ListInvitesF
 				<ul class="rows stack card" data-gap="2xs" role="list">
 					for _, m := range ms {
 						<li class="cluster" data-justify="between">
-							<span>{ m.Name } <span class="muted">· { string(m.Role) }</span></span>
+							<span>{ m.Name } <span class="muted">· { roleName(ctx, m.Role) }</span></span>
 							if m.ID.String() == current {
-								<span class="badge">Current</span>
+								<span class="badge">@msg.ListCurrent()</span>
 							} else {
 								<form method="post" action={ templ.SafeURL(WorkspacesPath + "/switch") }>
 									<input type="hidden" name="tenant" value={ m.ID.String() }/>
 									<input type="hidden" name="next" value={ next }/>
-									<button class="btn">Switch</button>
+									<button class="btn">@msg.ListSwitch()</button>
 								</form>
 							}
 						</li>
@@ -56,10 +56,10 @@ templ workspacesPage(ms []store.ListMembershipsRow, invites []store.ListInvitesF
 			}
 			<form class="stack card" data-gap="s" method="post" action={ templ.SafeURL(WorkspacesPath) }>
 				<input type="hidden" name="next" value={ next }/>
-				<label for="ws-name">New workspace</label>
+				<label for="ws-name">@msg.ListNew()</label>
 				<div class="cluster">
-					<input id="ws-name" class="input grow" name="name" required maxlength="80" placeholder="Acme Inc." autocomplete="organization"/>
-					<button class="btn primary">Create</button>
+					<input id="ws-name" class="input grow" name="name" required maxlength="80" placeholder={ i18n.T(ctx, msg.ListNewPlaceholder()) } autocomplete="organization"/>
+					<button class="btn primary">@msg.ListCreate()</button>
 				</div>
 			</form>
 		</section>
@@ -67,33 +67,33 @@ templ workspacesPage(ms []store.ListMembershipsRow, invites []store.ListInvitesF
 }
 
 templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, invites []store.ListInvitesRow) {
-	@ui.Shell(t.Name + " · settings") {
+	@ui.Shell(i18n.T(ctx, msg.SettingsTitle(t.Name))) {
 		<section class="stack" data-gap="l">
 			<div class="stack" data-gap="2xs">
-				<p class="eyebrow">Workspace</p>
+				<p class="eyebrow">@msg.Workspace()</p>
 				<h1>{ t.Name }</h1>
-				<p class="muted">You're { article(role) } { string(role) }.</p>
+				<p class="muted">{ yourRole(ctx, role) }</p>
 			</div>
 			if canManage(role) {
 				@ui.ActionPost("tenancy.rename.v1", SettingsPath, templ.Attributes{"class": "stack card", "data-gap": "s"}) {
-					<label for="t-name">Name</label>
+					<label for="t-name">@msg.SettingsName()</label>
 					<div class="cluster">
 						<input id="t-name" class="input grow" name="name" value={ t.Name } required maxlength="80"/>
-						<button class="btn">Rename</button>
+						<button class="btn">@msg.SettingsRename()</button>
 					</div>
 				}
 			}
 			<div class="stack card" data-gap="s">
-				<h2>Members</h2>
+				<h2>@msg.SettingsMembers()</h2>
 				<ul class="rows stack" data-gap="2xs" role="list">
 					for _, m := range members {
 						<li class="cluster" data-justify="between">
 							<span class="cluster" data-gap="xs">
-								<span class="dot" data-on?={ m.Online } title={ onlineLabel(m.Online) }></span>
+								<span class="dot" data-on?={ m.Online } title={ onlineLabel(ctx, m.Online) }></span>
 								<span>
 									{ m.Label }
 									if m.You {
-										<strong>(you)</strong>
+										<strong>@msg.SettingsYou()</strong>
 									}
 									if m.Email != "" && m.Email != m.Label {
 										<span class="muted">· { m.Email }</span>
@@ -104,21 +104,21 @@ templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, i
 								<span class="cluster" data-gap="xs">
 									@ui.ActionPost("tenancy.set_role.v1", SettingsPath, templ.Attributes{"class": "cluster", "data-gap": "2xs"}) {
 										<input type="hidden" name="actor" value={ m.Actor }/>
-										<label class="visually-hidden" for={ "role-" + m.Actor }>Role</label>
+										<label class="visually-hidden" for={ "role-" + m.Actor }>@msg.SettingsRole()</label>
 										<select id={ "role-" + m.Actor } class="input" name="role">
 											for _, r := range grantable(role) {
-												<option value={ string(r) } selected?={ r == m.Role }>{ string(r) }</option>
+												<option value={ string(r) } selected?={ r == m.Role }>{ roleName(ctx, r) }</option>
 											}
 										</select>
-										<button class="btn">Set</button>
+										<button class="btn">@msg.SettingsSetRole()</button>
 									}
-									@ui.ActionPost("tenancy.remove_member.v1", SettingsPath, templ.Attributes{"hx-confirm": "Remove this member from the workspace?"}) {
+									@ui.ActionPost("tenancy.remove_member.v1", SettingsPath, templ.Attributes{"hx-confirm": i18n.T(ctx, msg.SettingsRemoveConfirm())}) {
 										<input type="hidden" name="actor" value={ m.Actor }/>
-										<button class="btn ghost">Remove</button>
+										<button class="btn ghost">@msg.SettingsRemove()</button>
 									}
 								</span>
 							} else {
-								<span class="badge">{ string(m.Role) }</span>
+								<span class="badge">{ roleName(ctx, m.Role) }</span>
 							}
 						</li>
 					}
@@ -126,26 +126,26 @@ templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, i
 			</div>
 			if canManage(role) {
 				<div class="stack card" data-gap="s">
-					<h2>Invite</h2>
+					<h2>@msg.SettingsInvite()</h2>
 					@ui.ActionPost("tenancy.invite.v1", SettingsPath, templ.Attributes{"class": "cluster"}) {
-						<label class="visually-hidden" for="inv-email">Email</label>
-						<input id="inv-email" class="input grow" type="email" name="email" required placeholder="teammate@example.com"/>
-						<label class="visually-hidden" for="inv-role">Role</label>
+						<label class="visually-hidden" for="inv-email">@msg.SettingsEmail()</label>
+						<input id="inv-email" class="input grow" type="email" name="email" required placeholder={ i18n.T(ctx, msg.SettingsInvitePlaceholder()) }/>
+						<label class="visually-hidden" for="inv-role">@msg.SettingsRole()</label>
 						<select id="inv-role" class="input" name="role">
 							for _, r := range grantable(role) {
-								<option value={ string(r) } selected?={ r == identity.Member }>{ string(r) }</option>
+								<option value={ string(r) } selected?={ r == identity.Member }>{ roleName(ctx, r) }</option>
 							}
 						</select>
-						<button class="btn primary">Send invite</button>
+						<button class="btn primary">@msg.SettingsSendInvite()</button>
 					}
 					if len(invites) > 0 {
 						<ul class="rows stack" data-gap="2xs" role="list">
 							for _, inv := range invites {
 								<li class="cluster" data-justify="between">
-									<span>{ inv.Email } <span class="muted">· { string(inv.Role) } · pending</span></span>
+									<span>{ inv.Email } <span class="muted">· { roleName(ctx, inv.Role) } · @msg.SettingsPending()</span></span>
 									@ui.ActionPost("tenancy.revoke_invite.v1", SettingsPath, nil) {
 										<input type="hidden" name="invite_id" value={ inv.ID.String() }/>
-										<button class="btn ghost">Revoke</button>
+										<button class="btn ghost">@msg.SettingsRevoke()</button>
 									}
 								</li>
 							}
@@ -153,26 +153,26 @@ templ settingsPage(t store.GetTenantRow, role identity.Role, members []member, i
 					}
 				</div>
 			}
-			@ui.ActionPost("tenancy.leave.v1", WorkspacesPath, templ.Attributes{"hx-confirm": "Leave this workspace? You will need a new invite to come back."}) {
-				<button class="btn ghost">Leave this workspace</button>
+			@ui.ActionPost("tenancy.leave.v1", WorkspacesPath, templ.Attributes{"hx-confirm": i18n.T(ctx, msg.SettingsLeaveConfirm())}) {
+				<button class="btn ghost">@msg.SettingsLeave()</button>
 			}
 		</section>
 	}
 }
 
 templ invitePage(inv store.GetInviteRow, email, problem string) {
-	@ui.Shell("Invitation") {
+	@ui.Shell(i18n.T(ctx, msg.InviteTitle())) {
 		<section class="stack narrow" data-gap="m">
-			<p class="eyebrow">Invitation</p>
+			<p class="eyebrow">@msg.InviteTitle()</p>
 			if problem != "" {
-				<h1>Can't accept this invite</h1>
+				<h1>@msg.InviteCantAccept()</h1>
 				<p class="alert" role="alert">{ problem }</p>
-				<p><a class="btn" href={ templ.SafeURL(WorkspacesPath) }>Your workspaces</a></p>
+				<p><a class="btn" href={ templ.SafeURL(WorkspacesPath) }>@msg.ListYours()</a></p>
 			} else {
-				<h1>Join { inv.TenantName }?</h1>
-				<p>You'll join as { article(inv.Role) } <strong>{ string(inv.Role) }</strong>, signed in as { email }.</p>
+				<h1>@msg.InviteJoinQuestion(inv.TenantName)</h1>
+				<p>@msg.InviteJoinAs(roleName(ctx, inv.Role), email)</p>
 				<form method="post">
-					<button class="btn primary full" autofocus>Join { inv.TenantName }</button>
+					<button class="btn primary full" autofocus>@msg.InviteJoin(inv.TenantName)</button>
 				</form>
 			}
 		</section>
@@ -190,12 +190,12 @@ templ switcher(t *tenancy) {
 func (t *tenancy) tenantName(ctx context.Context, tenant string) string {
 	tid, err := id.Parse(tenant)
 	if err != nil {
-		return "No workspace"
+		return i18n.T(ctx, msg.NoWorkspace())
 	}
 	if tn, err := t.q.GetTenant(ctx, tid); err == nil {
 		return tn.Name
 	}
-	return "Workspace"
+	return i18n.T(ctx, msg.Workspace())
 }
 
 // grantable lists the roles a manager with role may give.
@@ -209,33 +209,49 @@ func grantable(role identity.Role) []identity.Role {
 	return out
 }
 
-func article(r identity.Role) string {
-	switch r {
-	case identity.Owner, identity.Admin:
-		return "an"
+// roleName is a role as people read it ("member"); apps may reword it.
+func roleName(ctx context.Context, r identity.Role) string {
+	m := map[identity.Role]i18n.Msg{
+		identity.Owner: msg.RoleOwner(), identity.Admin: msg.RoleAdmin(),
+		identity.Member: msg.RoleMember(), identity.Viewer: msg.RoleViewer(),
+	}[r]
+	if m.Key == "" {
+		return string(r)
 	}
-	return "a"
+	return i18n.T(ctx, m)
 }
 
-func onlineLabel(on bool) string {
+func yourRole(ctx context.Context, r identity.Role) string {
+	m := map[identity.Role]i18n.Msg{
+		identity.Owner: msg.SettingsYourRoleOwner(), identity.Admin: msg.SettingsYourRoleAdmin(),
+		identity.Member: msg.SettingsYourRoleMember(), identity.Viewer: msg.SettingsYourRoleViewer(),
+	}[r]
+	return i18n.T(ctx, m)
+}
+
+func onlineLabel(ctx context.Context, on bool) string {
 	if on {
-		return "Online"
+		return i18n.T(ctx, msg.Online())
 	}
-	return "Offline"
+	return i18n.T(ctx, msg.Offline())
 }
 
 // ---- Email ----
 templ inviteEmailText(from, tenant, role, link string) {
-	{ from } invited you to join { tenant } as { role }.{ "\n\n" }Accept: { link }{ "\n\n" }The invite is valid for 7 days. If you weren't expecting it, ignore this email.
+	@msg.EmailInvited(from, tenant, role)
+	{ "\n\n" }
+	@msg.EmailAccept(link)
+	{ "\n\n" }
+	@msg.EmailValid()
 }
 
 templ inviteEmailHTML(from, tenant, role, link string) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<body style="font-family:system-ui,sans-serif;line-height:1.5;color:#111;padding:24px">
-			<p><strong>{ from }</strong> invited you to join <strong>{ tenant }</strong> as { role }.</p>
-			<p><a href={ templ.SafeURL(link) } style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none">Review the invite</a></p>
-			<p style="color:#666;font-size:14px">The invite is valid for 7 days. If you weren't expecting it, ignore this email.</p>
+			<p>@msg.EmailInvited(from, tenant, role)</p>
+			<p><a href={ templ.SafeURL(link) } style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none">@msg.EmailReview()</a></p>
+			<p style="color:#666;font-size:14px">@msg.EmailValid()</p>
 		</body>
 	</html>
 }

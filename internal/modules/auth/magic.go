@@ -10,6 +10,7 @@ import (
 
 	"github.com/aaronl1011/bootstrap-template/internal/platform/catalog"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/httpx"
+	"github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/identity"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/limit"
@@ -44,7 +45,7 @@ func (a *Auth) sendMagicLink(w http.ResponseWriter, r *http.Request) {
 	raw := r.PostFormValue("email")
 	addr, err := mail.ParseAddress(raw)
 	if err != nil {
-		httpx.Render(w, r, http.StatusUnprocessableEntity, loginPage(a.wa != nil, next, raw, "That doesn't look like an email address."))
+		httpx.Render(w, r, http.StatusUnprocessableEntity, loginPage(a.wa != nil, next, raw, i18n.T(r.Context(), msg.LoginBadEmail())))
 		return
 	}
 	email := NormalizeEmail(addr.Address)
@@ -56,7 +57,7 @@ func (a *Auth) sendMagicLink(w http.ResponseWriter, r *http.Request) {
 		ok, retry, err := a.k.Limiter.Allow(ctx, check.key, check.rate)
 		if err == nil && !ok {
 			e := catalog.TooMany(retry)
-			httpx.Render(w, r, e.Status(), loginPage(a.wa != nil, next, email, "Too many sign-in emails. Try again in a few minutes."))
+			httpx.Render(w, r, e.Status(), loginPage(a.wa != nil, next, email, i18n.T(r.Context(), msg.LoginTooMany())))
 			return
 		}
 	}
@@ -69,7 +70,7 @@ func (a *Auth) sendMagicLink(w http.ResponseWriter, r *http.Request) {
 	link := a.k.Config.PublicURL.JoinPath("/auth/magic").String() + "?" + url.Values{"t": {token}}.Encode()
 	if err := a.mailLink(ctx, email, link); err != nil {
 		a.k.Log.ErrorContext(ctx, "magic link not sent", "err", err)
-		httpx.Render(w, r, http.StatusServiceUnavailable, loginPage(a.wa != nil, next, email, "We couldn't send the email. Try again shortly."))
+		httpx.Render(w, r, http.StatusServiceUnavailable, loginPage(a.wa != nil, next, email, i18n.T(r.Context(), msg.LoginSendFailed())))
 		return
 	}
 	// The same answer whether or not the address has an account: no enumeration.
@@ -86,7 +87,7 @@ func (a *Auth) mailLink(ctx context.Context, email, link string) error {
 		return err
 	}
 	return a.k.Mailer.Send(ctx, appmail.Message{
-		To: email, Subject: "Sign in to " + a.appName, Text: text, HTML: html, Tag: "auth.magic_link",
+		To: email, Subject: i18n.T(ctx, msg.EmailSubject(a.appName)), Text: text, HTML: html, Tag: "auth.magic_link",
 	})
 }
 

@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/aaronl1011/bootstrap-template/internal/platform/i18n"
+
 // CommandPalette is the ⌘K / Ctrl+K palette in the shell header. It offers:
 //
 //   - commands modules register (k.AddCommand): places to go, filtered by viewer;
@@ -47,9 +49,9 @@ templ SearchResults(cs []Command) {
 templ commandOption(c Command, remote bool) {
 	<li role="option" data-keywords={ c.Keywords } data-remote?={ remote }>
 		<a href={ templ.SafeURL(c.Href) } tabindex="-1">
-			<span>{ c.Label }</span>
+			<span>{ t(ctx, i18n.Msg{Key: c.Label}) }</span>
 			if c.Group != "" {
-				<small>{ c.Group }</small>
+				<small>{ t(ctx, i18n.Msg{Key: c.Group}) }</small>
 			}
 		</a>
 	</li>

@@ -89,8 +89,8 @@ func Module() kernel.Module {
 		k.SignInPath = SignInPath
 		k.AddHeader(100, accountMenu(a))
 		signedIn := func(p identity.Principal) bool { return p.Authenticated() }
-		k.AddCommand(ui.Command{Label: "Account", Href: "/account", Group: "Go to", Keywords: "profile passkeys sessions", If: signedIn})
-		k.AddCommand(ui.Command{Label: "Sign in", Href: SignInPath, Group: "Account", If: func(p identity.Principal) bool { return !p.Authenticated() }})
+		k.AddCommand(ui.Command{Label: msg.Account().Key, Href: "/account", Group: msg.GoTo().Key, Keywords: "profile passkeys sessions", If: signedIn})
+		k.AddCommand(ui.Command{Label: msg.SignIn().Key, Href: SignInPath, Group: msg.Account().Key, If: func(p identity.Principal) bool { return !p.Authenticated() }})
 		a.routes()
 		return nil
 	}}
