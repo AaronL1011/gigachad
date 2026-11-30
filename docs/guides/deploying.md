@@ -44,7 +44,9 @@ The event log is the source of truth (0001); SQLite can always be rebuilt from i
 - **Back up `nats/`.** Stop the node (or snapshot the volume) and copy the directory. On a cluster, every
   stream is on three nodes, so losing one node loses nothing; back up one node's `nats/` for disasters.
 - **Rebuild a node's projections** by deleting `app.db` and starting it: the projector replays the log. Do the
-  same after changing a projection's logic, since read models only hold what their projections wrote.
+  same after changing a projection's logic, since read models only hold what their projections wrote. For
+  one module, a migration whose first line is `-- rebuild` (emptying its tables) does it on every node at
+  start. A module added to a running app catches up by itself (0039).
 - **Durability:** JetStream acknowledges a write once it's in the operating system, and flushes to disk
   periodically (every two minutes by default). A crashed process loses nothing; a power loss or kernel crash
   of a lone node can lose the last writes. A cluster covers this by replication (a write is acknowledged once

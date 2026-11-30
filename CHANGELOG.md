@@ -16,6 +16,10 @@ place the tenant switcher and account menu. `web/app/app.ts` is the app's own cl
 shown in groups (`data-group`, one root per group), and `ui.ToastWith` is a toast with its own markup, such
 as an Undo button. Decision 0038.
 
+A module added to an app that already has events catches up from the log: its first migration (or one marked
+`-- rebuild`) replays the log into its projections on start, and `reactor.FromStart()` makes a reactor cover
+events from before it existed. Decision 0039.
+
 ## M8: docs and generation
 
 `gonew` produces a fresh app that passes `make ci`. `make init` finishes the rename gonew can't do;

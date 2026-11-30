@@ -12,6 +12,12 @@
 //
 // A handler must be deterministic and must touch only its own tables, because
 // rebuilding a projection means replaying the log into empty tables.
+//
+// Rebuilds: handlers belong to the module that registered them (the kernel tags
+// them). When a module's first migration runs, as when it's added to an app that
+// already has events, or a migration marked "-- rebuild" runs (package db), Start
+// replays the log so far into that module's handlers alone, before going live. Live
+// streams and AfterCommit hooks don't see the replay: it's history.
 package projection
 
 import (
@@ -49,8 +55,9 @@ func Migrations() fs.FS {
 type HandlerFunc func(ctx context.Context, tx *sql.Tx, env catalog.Envelope) error
 
 type registration struct {
-	typ reflect.Type
-	fn  HandlerFunc
+	typ    reflect.Type
+	fn     HandlerFunc
+	module string // whose read model it writes ("" if registered outside a module)
 }
 
 // Projector maintains the node's read models.
@@ -110,6 +117,19 @@ func AfterCommit[E any](p *Projector, fn func(ctx context.Context, e catalog.Eve
 			}
 		},
 	})
+}
+
+// Len is the number of handlers registered so far.
+func (p *Projector) Len() int { return len(p.regs) }
+
+// Tag says the handlers registered since the first from belong to module's read
+// model, for rebuilds. The kernel calls it around each module's registration.
+func (p *Projector) Tag(from int, module string) {
+	for i := from; i < len(p.regs); i++ {
+		if p.regs[i].module == "" {
+			p.regs[i].module = module
+		}
+	}
 }
 
 // Subscribe registers fn to receive every batch after it commits, in order. fn runs
@@ -175,6 +195,9 @@ func (p *Projector) Start(ctx context.Context, l *eventlog.Log) error {
 	head, err := l.LastSeq(ctx)
 	if err != nil {
 		return fmt.Errorf("projection: log head: %w", err)
+	}
+	if err := p.rebuild(ctx, l, seq); err != nil {
+		return fmt.Errorf("projection: rebuild: %w", err)
 	}
 	p.mu.Lock()
 	p.seq, p.target, p.ready = seq, head, seq >= head
@@ -310,6 +333,77 @@ func (p *Projector) apply(ctx context.Context, batch []catalog.Envelope) error {
 		fn(batch)
 	}
 	return nil
+}
+
+// rebuild replays the log up to the checkpoint into the handlers of each module
+// waiting for it (_rebuilds), in chunks, each committed with how far it got. Events
+// after the checkpoint reach every handler the usual way, once live.
+func (p *Projector) rebuild(ctx context.Context, l *eventlog.Log, checkpoint uint64) error {
+	from := map[string]uint64{} // module → last sequence replayed into it
+	rows, err := p.db.W.QueryContext(ctx, `SELECT module, seq FROM _rebuilds`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var m string
+		var s uint64
+		if err := rows.Scan(&m, &s); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		from[m] = s
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(from) == 0 {
+		return nil
+	}
+	type handler struct {
+		module string
+		fn     HandlerFunc
+	}
+	handlers := map[string][]handler{}
+	start := checkpoint
+	for _, r := range p.regs {
+		s, ok := from[r.module]
+		if !ok || s >= checkpoint {
+			continue
+		}
+		def, _ := p.cat.EventFor(r.typ) // checked by Start
+		handlers[def.Name] = append(handlers[def.Name], handler{r.module, r.fn})
+		start = min(start, s)
+	}
+	if len(handlers) > 0 {
+		p.log.Info("rebuilding read models", "modules", len(from), "events", checkpoint-start)
+	}
+	const chunk = 1024
+	for lo := start + 1; lo <= checkpoint && len(handlers) > 0; lo += chunk {
+		hi := min(lo+chunk-1, checkpoint)
+		envs, err := l.Read(ctx, eventlog.Prefix+".>", lo, hi)
+		if err != nil {
+			return err
+		}
+		err = p.db.Write(ctx, func(tx *sql.Tx) error {
+			for _, env := range envs {
+				for _, h := range handlers[env.Name] {
+					if env.Seq <= from[h.module] {
+						continue
+					}
+					if err := h.fn(ctx, tx, env); err != nil {
+						return fmt.Errorf("%s: %s (seq %d): %w", h.module, env.Name, env.Seq, err)
+					}
+				}
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE _rebuilds SET seq = max(seq, ?)`, hi)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	// Done (or nothing to do: a new app, or modules without handlers).
+	_, err = p.db.W.ExecContext(ctx, `DELETE FROM _rebuilds`)
+	return err
 }
 
 // ActionSeq returns the last sequence committed by an action, or 0 if the action is unknown.

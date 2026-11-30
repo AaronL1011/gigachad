@@ -376,9 +376,17 @@ func New(cfg config.Config, mods ...Module) (*Kernel, error) {
 	}
 	k.Brand = ui.BrandOf(k.Brand)
 	for _, m := range mods {
+		sets, handlers := len(k.DB.Modules()), k.Projector.Len()
 		if err := m.Register(k); err != nil {
 			return nil, fmt.Errorf("module %s: %w", m.Name(), err)
 		}
+		// The module's projections belong to the read model its migrations name,
+		// so a rebuild of that read model replays into them (package projection).
+		model := m.Name()
+		if added := k.DB.Modules()[sets:]; len(added) == 1 {
+			model = added[0]
+		}
+		k.Projector.Tag(handlers, model)
 		k.modules = append(k.modules, m.Name())
 	}
 	if err := k.Actions.CheckFileTags(); err != nil {

@@ -43,3 +43,4 @@ They're cited elsewhere by number, e.g. (0009). A decision is changed by a new r
 | [0036](0036-event-streams-aren-t-compressed.md) | Event streams aren't compressed | M7 | Accepted |
 | [0037](0037-apps-are-generated-with-gonew-the-tree-stays.md) | Apps are generated with gonew; the tree stays gonew-safe | M8 | Accepted |
 | [0038](0038-an-app-s-look-comes-in-through-seams.md) | An app's look comes in through seams, not edits | Tandem | Accepted |
+| [0039](0039-a-module-added-later-catches-up-from-the-log.md) | A module added later catches up from the log | Tandem | Accepted |

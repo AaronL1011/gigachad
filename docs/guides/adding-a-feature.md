@@ -38,8 +38,10 @@ Generated code is committed; `make ci` fails if it's stale.
 Archiving a project: a new action, a new event, a column, a button, a live update and tests. Each step is
 one place.
 
-**The read model.** Projections are rebuilt from the log, so a migration only describes the table. Add
-`migrations/0002_archived.sql`:
+**The read model.** Projections are rebuilt from the log, so a migration only describes the table. A
+module's first migration replays the log into its projections, so a module added to an app that already
+has events starts full. A later migration that changes what's kept can start with `-- rebuild` and empty its
+tables, and every node refills them on start (0039). Add `migrations/0002_archived.sql`:
 
 ```sql
 ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
@@ -218,7 +220,8 @@ Each is a line or two on what you already have. The example module uses all of t
 - **Words.** Put strings in `messages/en.json` (and other locales beside it); `make gen` makes `msg.Key()`
   methods for templ and Go, and `catalog.Success(msg.Key().Key)` uses one for a toast.
 - **Side effects.** `reactor.On[ProjectArchived](k.Reactors, "projects.notify", fn)` runs once per cluster
-  after each such event (mail, calls to other systems). `jobs.Define` with `k.Jobs.Enqueue` runs work now, later
+  after each such event (mail, calls to other systems). It sees events from its first start on; a reactor
+  that must cover every tenant (seeding, say) takes `reactor.FromStart()` and an idempotent handler. `jobs.Define` with `k.Jobs.Enqueue` runs work now, later
   or on a cron schedule, with retries.
 - **Navigation.** `k.AddCommand` puts a place in the command palette; `k.AddSearch` answers palette searches.
 - **History.** The log is the source of truth: `k.Events.Read` reads an aggregate's events (see `example`'s

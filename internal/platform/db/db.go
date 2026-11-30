@@ -10,6 +10,12 @@
 //	//go:embed migrations/*.sql
 //	var migrations embed.FS
 //	k.DB.Migrations("example", migrations)
+//
+// A module's first migration, and any migration whose first line is "-- rebuild",
+// asks for the module's read model to be replayed from the event log: the projector
+// does it before going live (see projection). So a module added to a running app
+// sees the events from before it, and a migration that changes what a projection
+// keeps can empty its tables and have them refilled.
 package db
 
 import (
@@ -72,9 +78,24 @@ func (d *DB) Close() error { return errors.Join(d.R.Close(), d.W.Close()) }
 
 // Migrations declares a module's migrations: files named NNNN_description.sql at the
 // root of fsys (sub-directories are allowed via fs.Sub). Versions must be unique per module.
+// module names the read model for rebuilds: the projector replays the log into the
+// handlers registered alongside it.
 func (d *DB) Migrations(module string, fsys fs.FS) {
 	d.sets = append(d.sets, migrationSet{module, fsys})
 }
+
+// Modules lists the modules that have declared migrations, in order.
+func (d *DB) Modules() []string {
+	out := make([]string, len(d.sets))
+	for i, s := range d.sets {
+		out[i] = s.module
+	}
+	return out
+}
+
+// RebuildMarker, as the first line of a migration, asks for its module's read model
+// to be replayed from the log once the migration has run.
+const RebuildMarker = "-- rebuild"
 
 // Read runs fn in a read-only transaction. Everything fn reads comes from one
 // consistent snapshot. That's how a page renders together with its exact stream cursor.
@@ -116,6 +137,13 @@ func (d *DB) Migrate(ctx context.Context) error {
 		PRIMARY KEY (module, version))`); err != nil {
 		return fmt.Errorf("db: migrations table: %w", err)
 	}
+	// Read models waiting to be replayed from the log, and how far each has got. A
+	// row is written with the migration that asks for it, so a crash mid-replay
+	// resumes rather than leaving a half-filled table.
+	if _, err := d.W.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _rebuilds (
+		module TEXT PRIMARY KEY, seq INTEGER NOT NULL) STRICT`); err != nil {
+		return fmt.Errorf("db: rebuilds table: %w", err)
+	}
 	for _, set := range d.sets {
 		ms, err := list(set.fsys)
 		if err != nil {
@@ -143,6 +171,13 @@ func (d *DB) apply(ctx context.Context, set migrationSet, m migration) error {
 		}
 		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
 			return err
+		}
+		first, _, _ := strings.Cut(string(body), "\n")
+		if m.version == 1 || strings.TrimSpace(first) == RebuildMarker {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO _rebuilds (module, seq) VALUES (?, 0)
+				ON CONFLICT (module) DO UPDATE SET seq = 0`, set.module); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO _migrations (module, version, name, applied_at) VALUES (?, ?, ?, ?)`,
 			set.module, m.version, m.name, time.Now().UTC().Format(time.RFC3339))

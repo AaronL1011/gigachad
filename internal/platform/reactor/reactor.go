@@ -5,7 +5,8 @@
 // Each reactor is a durable JetStream consumer, shared by all nodes, so an event is
 // handled by one of them. Delivery is at least once: a failing handler is retried
 // with backoff, so handlers must be idempotent (key external calls by the event ID).
-// A reactor only sees events committed after it was first deployed. Before it runs,
+// A reactor only sees events committed after it was first deployed, unless it asks
+// for FromStart. Before it runs,
 // the node's projections are caught up to the event, so it reads current state.
 //
 //	reactor.On(k.Reactors, "invite-mailer", func(ctx context.Context, e catalog.Event[Invited]) error {
@@ -36,11 +37,12 @@ import (
 const MaxDeliver = 8
 
 type reg struct {
-	name    string
-	typ     reflect.Type
-	fn      func(context.Context, catalog.Envelope) error
-	timeout time.Duration
-	workers int
+	name      string
+	typ       reflect.Type
+	fn        func(context.Context, catalog.Envelope) error
+	timeout   time.Duration
+	workers   int
+	fromStart bool
 }
 
 // Option tunes a reactor.
@@ -55,6 +57,14 @@ func Timeout(d time.Duration) Option { return func(r *reg) { r.timeout = d } }
 // one at a time, in order). Use it for slow, independent work such as calling a
 // model; ordering between events is then up to the handler.
 func Concurrency(n int) Option { return func(r *reg) { r.workers = max(n, 1) } }
+
+// FromStart makes the reactor see every event in the log, not just those after it
+// was first started. Use it for reactors that keep something true of every tenant
+// or member (seed this, assign that), so they also cover those from before the
+// reactor existed: a module added to a running app, say. Adding FromStart to a
+// reactor that already runs replays its events once. The handler must be
+// idempotent, which an action dispatched with a derived ID is.
+func FromStart() Option { return func(r *reg) { r.fromStart = true } }
 
 // Set holds every reactor.
 type Set struct {
@@ -109,11 +119,23 @@ func (s *Set) Start(ctx context.Context, el *eventlog.Log) error {
 		if !ok {
 			return fmt.Errorf("reactor %s: unregistered event type %s", r.name, r.typ)
 		}
+		policy := jetstream.DeliverNewPolicy
+		if r.fromStart {
+			policy = jetstream.DeliverAllPolicy
+			// A consumer's start can't change, so one made before FromStart is
+			// replaced: it sees the whole log once.
+			if c, err := js.Consumer(ctx, eventlog.StreamName, "react_"+r.name); err == nil &&
+				c.CachedInfo().Config.DeliverPolicy != policy {
+				if err := js.DeleteConsumer(ctx, eventlog.StreamName, "react_"+r.name); err != nil {
+					return fmt.Errorf("reactor %s: replace consumer: %w", r.name, err)
+				}
+			}
+		}
 		cons, err := js.CreateOrUpdateConsumer(ctx, eventlog.StreamName, jetstream.ConsumerConfig{
 			Durable:       "react_" + r.name,
 			Description:   "reactor " + r.name + " on " + def.Name,
 			FilterSubject: eventlog.EventFilter(def.Name),
-			DeliverPolicy: jetstream.DeliverNewPolicy,
+			DeliverPolicy: policy,
 			AckPolicy:     jetstream.AckExplicitPolicy,
 			AckWait:       worker.AckWait,
 			MaxDeliver:    MaxDeliver,

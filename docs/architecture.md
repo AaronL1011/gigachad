@@ -120,7 +120,8 @@ sequenceDiagram
   replication.
 - State that must be shared but isn't history (sessions, rate limits, presence, single-use tokens) is in
   **NATS KV**.
-- **Rebuild:** delete a node's SQLite and it replays the log.
+- **Rebuild:** delete a node's SQLite and it replays the log. A module added later, or a migration marked
+  `-- rebuild`, replays the log into that module's read model alone (0039).
 
 A single node is the same code: embedded NATS with its file store in `APP_DATA_DIR`, beside one SQLite file.
 
