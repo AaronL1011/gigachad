@@ -46,6 +46,8 @@ go run ./cmd/fresh -module example.com/acme -out ../acme -init-only
     page titles, the manifest, emails and passkey prompts (`APP_NAME` still overrides the name).
   - **Styles:** `web/theme/tokens.css` overrides the template's tokens by name (`--hue`, `--font-sans`…), and
     `web/theme/app.css` holds your components. Fonts and images go beside them, referenced with `url()`.
+  - **Client code:** `web/app/app.ts` imports your own Custom Elements and behaviours, after the
+    platform's. It's bundled into `app.js` and counts in the same JavaScript budget.
   - **Shell:** add `kernel.Shell(yourshell.Layout)` to replace the header and footer on every page, the
     template's own included. Render through `ui.Page`, and keep `ui.HeaderItems`, `ui.CommandPalette` and
     `<connection-status>`; `ui.DefaultShell` in `internal/ui/shell.templ` is the reference. To place the

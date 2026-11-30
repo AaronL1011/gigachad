@@ -13,6 +13,7 @@ import "../components/connection-status.ts";
 import "../components/passkey.ts";
 import "../components/sortable-list.ts";
 import "../components/toast-stack.ts";
+import "../app/app.ts"; // the app's own (web/app), after the platform's
 
 installActionHooks();
 installForms();

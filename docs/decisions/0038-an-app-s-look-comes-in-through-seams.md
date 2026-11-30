@@ -11,12 +11,14 @@ first app (Tandem) needed a look of its own on every page, the template's sign-i
 
 ## Decision
 
-An app's look lives in files the template never edits, and comes in through four seams:
+An app's look lives in files the template never edits, and comes in through five seams:
 
 - **Styles:** `web/styles/app.css` declares a `theme` layer after `tokens` and an `app` layer after
   `components`, importing `web/theme/tokens.css` and `web/theme/app.css`. The template ships both as
   comments. Token overrides keep the template's names, so its components restyle for free. Fonts and images
   CSS refers to are copied to `media/` with content-hashed names, served immutable.
+- **Client code:** `web/lib/app.ts` imports `web/app/app.ts` last, which the template ships empty. An
+  app's own Custom Elements and behaviours start there, in the same bundle and budget.
 - **Brand:** `kernel.Brand(ui.Brand{Name, ShortName, Mark, Colors})` in `app.go` names the shell, page
   titles ("Settings · Acme"), `theme-color`, the manifest (now generated, at `/app.webmanifest`), and the
   `APP_NAME` default for emails and passkey prompts. It applies before any module registers.
