@@ -26,15 +26,52 @@ and [adding a feature](docs/guides/adding-a-feature.md).
 **Docs:** [architecture](docs/architecture.md) · [guides](docs/README.md) ·
 [decisions](docs/decisions/) · [backlog](docs/backlog.md) · [changelog](CHANGELOG.md)
 
+## How it's built
+
+An app is a list of modules on a small kernel. Features and batteries register actions, events, projections
+and routes with the kernel; batteries also fill its **ports** (who is asking, which tenant, how mail is sent),
+so each one can be removed.
+
+```mermaid
+flowchart TB
+    main["cmd/app<br/>kernel.Main(app.Modules()...)"]
+    batteries["internal/modules: batteries<br/>(each one line to remove)<br/>telemetry · email<br/>ratelimit · auth<br/>tenancy · uploads<br/>agent"]
+    features["internal/app: features<br/>home · example<br/>your modules"]
+    subgraph platform["internal/platform: the kernel"]
+        direction LR
+        ports["ports<br/>Identify · Scope<br/>Roles · Users<br/>Mailer · Limiter · Files"]
+        core["catalog · action · eventlog<br/>projection · stream<br/>reactor · jobs"]
+        infra["bus: embedded NATS<br/>db: SQLite<br/>httpx · assets · i18n<br/>tracing · llm"]
+    end
+    main --> batteries
+    main --> features
+    batteries -- "fill" --> ports
+    batteries -- "register" --> core
+    features -- "register actions, events,<br/>projections, routes" --> core
+    core -- "calls" --> ports
+    core -- "runs on" --> infra
+```
+
 ## How a change flows
 
+```mermaid
+flowchart LR
+    tab["Browser tab<br/>htmx 4 · custom elements<br/>service worker + outbox"]
+    subgraph node["Node: one Go binary"]
+        ingress["decode + Validate()<br/>POST /a/{name}"] --> handler["handler<br/>read · Expect · Emit"]
+        handler -- "append" --> log[("JetStream<br/>EVENTS log")]
+        log --> work["reactors · jobs · agent<br/>once per cluster"]
+        log --> proj["projector<br/>exactly once"] --> db[("SQLite<br/>projections")]
+        proj --> hub["stream hub<br/>render once per channel"]
+        handler -. "reads" .-> db
+    end
+    tab -- "action<br/>(form or JSON)" --> ingress
+    hub -- "SSE: HTML partials<br/>to every tab" --> tab
+    work -- "actions" --> ingress
 ```
-form / htmx / send() ──POST /a/{name}──▶ decode + Validate()       (one Go struct; form or JSON)
-                                         handler(ctx, cmd, action)  reads SQLite, cmd.Expect(v), cmd.Emit(e)
-                                         JetStream append           atomic batch, optimistic concurrency, dedup
-                                         projector → SQLite         exactly once, checkpoint in the same tx
-                                         stream hub → GET /stream   rendered once, morphed into every tab
-```
+
+The JetStream log is the source of truth; each node's SQLite is a projection of it, rebuilt by replaying.
+[The architecture](docs/architecture.md#the-shape-of-a-change) has the same write step by step.
 
 - **Typed everywhere:** actions and events are Go structs registered in the catalog.
   `make gen` derives `web/gen/catalog.ts` (TS types) and `web/gen/schema.json` (JSON Schema).
@@ -82,6 +119,23 @@ catalog.DefineAction(c, "notes.rename.v1", h.rename, catalog.Offline(catalog.Upd
 @ui.Prototype("notes") { @Row(store.ListNotesRow{ID: ui.ProtoID}) }  // cloned for new items
 ```
 
+```mermaid
+flowchart LR
+    subgraph browser["Browser"]
+        direction TB
+        page["page<br/>server markup + overlay"]
+        outbox[("IndexedDB<br/>outbox")]
+        sw["service worker<br/>precache · saved pages<br/>Background Sync"]
+    end
+    node["node"]
+
+    page -- "1 apply at once,<br/>queue" --> outbox
+    outbox -- "2 send in order<br/>(one sender: Web Lock)" --> node
+    sw -. "send what's queued<br/>after the tab closed" .-> node
+    node -- "3 SSE: the merged state" --> page
+    sw -. "offline: the saved page" .-> page
+```
+
 - **Optimistic:** `catalog.Offline` actions (`Insert`, `Update`, `Delete`, `Move`) apply to
   the markup straight away, from htmx forms and from `post()` alike, and dim until confirmed.
   A refused change is undone with a toast, or with field errors back on its form.
@@ -112,6 +166,22 @@ catalog.DefineAction(c, "notes.create.v1", h.create, direct)      // agents may 
 catalog.DefineAction(c, "notes.delete.v1", h.delete, confirm)     // agents may only propose it
 catalog.DefineQuery(c, "notes.find.v1", q.find, direct)           // a read: returns data
 catalog.DefineQuery(c, "notes.show.v1", q.show, direct)           // a view: returns a templ.Component
+```
+
+```mermaid
+flowchart LR
+    ui["the UI<br/>forms · htmx · components"]
+    subgraph agents["agents, acting as their person"]
+        direction TB
+        assistant["the assistant<br/>any model (APP_LLM_*)"]
+        mcp["your agents<br/>MCP at /mcp, per-user key"]
+    end
+    proposal["proposal<br/>the person approves"]
+    dispatcher["one dispatcher<br/>same policies · same validation<br/>same events"]
+    ui --> dispatcher
+    agents -- "Direct" --> dispatcher
+    agents -- "Confirm" --> proposal
+    proposal -- "approved" --> dispatcher
 ```
 
 Anything without `catalog.Agent` is invisible to agents. Each tool's schema and description
@@ -192,7 +262,31 @@ In development, `/_dev/traces` draws recent traces as a waterfall.
 ## Running as a cluster
 
 Every node runs the same binary with its own SQLite, and their embedded NATS servers
-form one JetStream cluster. Three settings turn a node into a cluster member:
+form one JetStream cluster:
+
+```mermaid
+flowchart LR
+    lb["any load balancer<br/>no sticky sessions"]
+    subgraph node3["node 3"]
+        app3["bin/app"] --- db3[("SQLite")]
+        app3 --- nats3["NATS + JetStream"]
+    end
+    subgraph node2["node 2"]
+        app2["bin/app"] --- db2[("SQLite")]
+        app2 --- nats2["NATS + JetStream"]
+    end
+    subgraph node1["node 1"]
+        app1["bin/app"] --- db1[("SQLite")]
+        app1 --- nats1["NATS + JetStream"]
+    end
+    lb --> app3
+    lb --> app2
+    lb --> app1
+    nats3 <-- "routes" --> nats2
+    nats2 <-- "routes" --> nats1
+```
+
+Three settings turn a node into a cluster member:
 
 ```sh
 APP_NATS_CLUSTER=10.0.0.1:6250                                # where this node listens for routes

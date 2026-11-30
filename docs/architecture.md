@@ -65,26 +65,49 @@ Node is never needed to build or run the app. `make check` uses it for TypeScrip
 
 ## The shape of a change
 
+Every change takes the same loop: an action goes in, events are appended to the log, each node projects them
+into SQLite, and the stream hub sends the re-rendered markup to every open tab.
+
+```mermaid
+flowchart LR
+    tab["Browser tab<br/>htmx 4 · custom elements<br/>service worker + outbox"]
+    subgraph node["Node: one Go binary"]
+        ingress["action ingress<br/>POST /a/{name}"] --> handler["handler<br/>read · Expect · Emit"]
+        handler -- "append" --> log[("JetStream<br/>EVENTS log")]
+        log --> work["reactors · jobs · agent<br/>once per cluster"]
+        log --> proj["projector<br/>exactly once"] --> db[("SQLite<br/>projections")]
+        proj --> hub["stream hub<br/>render once per channel"]
+        handler -. "reads" .-> db
+    end
+    tab -- "action<br/>(form or JSON)" --> ingress
+    hub -- "SSE: HTML partials<br/>to every tab" --> tab
+    work -- "actions" --> ingress
 ```
-            ┌──────────── browser tab ─────────────┐
-            │ htmx 4 ── forms/links ──┐             │
-            │ <custom-elements> ─┐    │             │
-            │  overlay (pending) │    │             │
-            │  outbox ◄── SW ────┤    │             │
-            └────────▲───────────┼────┼─────────────┘
-      SSE, one per tab           │    │ POST /a/{name}  (form or JSON, Idempotency-Key)
-      HTML partials, and         │    ▼
-      typed JSON events (json=1) │  ┌──────────── node (one Go binary) ──────────┐
-                                 │  │ decode → Validate() → authorize → handler  │
-                                 │  │   handler: read SQLite, Expect, Emit       │
-                                 │  │ JetStream append (atomic, optimistic)      │
-                                 │  │ projector: log → SQLite (exactly once)     │
-                                 └──┤ stream hub ◄── projector commits           │
-                                    │   renderers: event → templ partials        │
-                                    │ reactors, jobs, agent: once per cluster    │
-                                    └────────────────────────────────────────────┘
-                   N nodes ⇄ one JetStream cluster (R3): the same binary, configured
+
+The same write, step by step:
+
+```mermaid
+sequenceDiagram
+    participant T as Tab
+    participant N as Ingress + handler
+    participant L as JetStream log
+    participant P as Projector + SQLite
+    participant H as Stream hub
+    participant O as Every open tab
+
+    T->>N: POST /a/notes.create.v1 (Idempotency-Key)
+    N->>P: read the rows it decides on (each with its version)
+    N->>L: append events, expecting those versions
+    L-->>N: seq 42
+    L->>P: deliver 42
+    P->>P: apply it, with the checkpoint, in one transaction
+    N->>P: WaitFor(42)
+    P-->>N: reached
+    N-->>T: 200 with toasts (303 without JS, JSON for API calls)
+    P->>H: committed 42
+    H->>O: SSE id 42: the re-rendered partial (this tab too)
 ```
+
 
 **The JetStream log is the source of truth; SQLite holds each node's projections** (0001).
 
@@ -122,6 +145,20 @@ func (h *handlers) create(ctx context.Context, c *catalog.Cmd, a CreateNote) err
 }
 ```
 
+An action's path through the dispatcher:
+
+```mermaid
+flowchart LR
+    post["POST /a/{name}<br/>form or JSON"] --> authz["authorize<br/>Allow · Internal"]
+    authz --> limit["rate limit"] --> decode["decode into<br/>one struct"] --> validate["Validate()"]
+    validate --> handle["handler<br/>Expect · Emit"] --> append["append<br/>one atomic batch"]
+    append -- "version moved" --> retry["wait for the projection,<br/>back off (up to 10×)"]
+    retry --> handle
+    append -- "ok" --> ryw["wait for this node's<br/>projection"] --> reply["303 · toasts · JSON"]
+    authz -. "403 / 404" .-> refused["typed error"]
+    validate -. "422 + fields" .-> refused
+```
+
 - **Names are versioned** (`domain.verb.vN`): actions are imperative (`notes.create.v1`), events past tense
   (`notes.created.v1`). Changing a message's shape means adding a `.v2` beside it; a field added later must be
   optional, so old events still decode.
@@ -151,6 +188,26 @@ func (h *handlers) create(ctx context.Context, c *catalog.Cmd, a CreateNote) err
 - **Codegen.** `bin/app gen` has the app describe its own catalog, so `cmd/app` stays the only composition
   root. `make gen` writes `web/gen/catalog.ts` (TS types for every action and event, typed `send` and `on`) and
   `web/gen/schema.json` (JSON Schema for actions and queries, with each one's agent autonomy).
+
+Everything that crosses a boundary is generated from one source (principle 4), and the generated files are
+committed (`make ci` fails if they're stale):
+
+```mermaid
+flowchart LR
+    subgraph fromfiles["from source files"]
+        direction LR
+        msgs["messages/*.json"] -- "cmd/msggen" --> msggo["typed Go methods<br/>+ TS keys"]
+        sql["queries.sql"] -- "sqlc" --> store["typed store/ package"]
+        templ["*.templ"] -- "templ generate" --> comps["Go components"]
+    end
+    subgraph fromcatalog["from the catalog"]
+        direction LR
+        structs["Go structs<br/>actions · events · queries"] --> catalog["catalog"]
+        catalog -- "bin/app gen" --> ts["web/gen/catalog.ts<br/>types · send / on · offline rules"]
+        catalog -- "bin/app gen" --> schema["web/gen/schema.json<br/>JSON Schema · x-agent"]
+        catalog -- "at run time" --> tools["agent tools · MCP"]
+    end
+```
 
 ## Event log
 
@@ -184,6 +241,23 @@ func (h *handlers) create(ctx context.Context, c *catalog.Cmd, a CreateNote) err
   which sequence it shows.
 
 ## Streaming
+
+```mermaid
+flowchart LR
+    commit["projector commit"] --> render["render once per<br/>channel × locale"]
+    subgraph hub["Stream hub (in memory, per node)"]
+        render --> ring["ring of recent<br/>SSE frames"]
+    end
+    ring --> a["tab"]
+    ring --> b["tab"]
+    ring --> c["tab …"]
+
+    reconnect["reconnect<br/>Last-Event-ID = S"] --> where{"where is S?"}
+    where -- "in the ring" --> ring
+    where -- "≤ 10,000 behind" --> log[("JetStream log")]
+    log -- "replay, then live" --> d["tab"]
+    where -- "further behind" --> reset["stream.reset:<br/>the page reloads"]
+```
 
 - **The hub** (0010): after each commit the projector hands events to an in-process hub, which renders each
   event once per channel (0011) and per locale in use (0033), off the projector's goroutine, into pre-encoded
@@ -248,6 +322,38 @@ func (h *handlers) create(ctx context.Context, c *catalog.Cmd, a CreateNote) err
 
 ## Offline
 
+```mermaid
+flowchart LR
+    subgraph browser["Browser"]
+        direction TB
+        page["page<br/>server markup + overlay"]
+        outbox[("IndexedDB<br/>outbox")]
+        sw["service worker<br/>precache · saved pages<br/>Background Sync"]
+    end
+    node["node"]
+
+    page -- "1 apply at once,<br/>queue" --> outbox
+    outbox -- "2 send in order<br/>(one sender: Web Lock)" --> node
+    sw -. "send what's queued<br/>after the tab closed" .-> node
+    node -- "3 SSE: the merged state" --> page
+    sw -. "offline: the saved page" .-> page
+```
+
+A pending change, from the click to the server's answer:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Pending: action (htmx form or post())
+    Pending: Pending (shown dimmed, in the outbox)
+    Pending --> Sending: online, holds the lock
+    Sending --> Pending: network error, 401, 412, 429, 5xx
+    Sending --> Confirmed: 2xx with seq
+    Sending --> Refused: other 4xx
+    Confirmed --> [*]: the stream passes seq
+    Refused --> [*]: undone, with a toast or field errors
+```
+
 | Layer | Behaviour |
 |-------|-----------|
 | Service worker | Precaches the hashed assets and `/offline` (the list is prefixed onto `/sw.js` by the server, so a deploy is a new worker). Navigations go network first with navigation preload, saving each good HTML page; offline, or after 4 s, the saved copy, else `/offline`. Background Sync where supported; otherwise replay on `online`, `visibilitychange` and the next page. |
@@ -267,6 +373,15 @@ magic-link confirm page are `no-store`, so neither is saved. Saved pages are dro
 workspace switch.
 
 ## Identity and tenancy
+
+```mermaid
+flowchart LR
+    req["request"] --> mw["middleware<br/>recover · trace · log · security headers<br/>cross-origin check · compression"]
+    mw --> identify["Identify (auth)<br/>session cookie → user"]
+    identify --> scope["Scope (tenancy)<br/>tenant cookie → membership, role"]
+    scope --> principal["Principal<br/>actor · tenant · role · agent"]
+    principal --> target["page or action<br/>Allow(roles) · reads in its tenant"]
+```
 
 - **Two ports** (0013): `Identify` (who is asking; the auth battery) and `Scope` (which tenant and role; the
   tenancy battery). Without auth everyone is one anonymous owner; without tenancy every user shares the default
@@ -291,6 +406,23 @@ workspace switch.
 
 ## Background work
 
+```mermaid
+flowchart LR
+    log[("EVENTS log")] --> reactors["one durable consumer<br/>per reactor"]
+    queue[("JOBS work queue<br/>+ message schedules")] --> jobs["one durable consumer<br/>for jobs"]
+    subgraph nodes["every node pulls from both"]
+        direction TB
+        n1["node 1"]
+        n2["node 2"]
+        n3["node 3"]
+    end
+    reactors -- "each message<br/>to one node" --> nodes
+    jobs -- "each job<br/>to one node" --> nodes
+    nodes -. "out of retries" .-> dead[("JOBS_DEAD")]
+```
+
+If a node dies mid-run, its message is redelivered to another within seconds.
+
 - **Reactors** (`reactor.On[E](k.Reactors, name, fn)`) are durable JetStream consumers for side effects
   (mail, agent steps), shared by every node, so each runs once per cluster.
 - **Jobs** (0030, `k.Jobs`): `jobs.Define[T]` with a typed payload, on a JetStream work-queue stream whose own
@@ -306,6 +438,31 @@ workspace switch.
   seconds.
 
 ## Agents
+
+```mermaid
+sequenceDiagram
+    actor U as Person
+    participant L as Log (thread events)
+    participant R as Agent reactor
+    participant M as Model
+    participant D as Dispatcher
+
+    U->>L: agent.asked.v1
+    loop each commit wakes the reactor for the next step
+        L->>R: the thread, as of version v
+        R->>M: transcript + the catalog's tools
+        M-->>R: text (streamed to the owner's tabs) and tool calls
+        alt tool is Direct
+            R->>D: run the action as the person
+            D->>L: its events, marked with the agent
+        else tool is Confirm (or any routine change)
+            R->>L: agent.proposed.v1
+            U->>L: agent.decided.v1 (approve or decline)
+        end
+        R->>L: record the step against version v
+    end
+    R->>L: agent.run_ended.v1
+```
 
 - **Models are configuration** (0028). `llm.Provider` is `Stream(ctx, Request) iter.Seq2[Chunk, error]` (text
   deltas, tool calls, usage, stop reason). Adapters use raw `net/http`, no SDKs: `openai` (Chat Completions,
@@ -373,6 +530,31 @@ workspace switch.
 
 ## Clusters
 
+```mermaid
+flowchart LR
+    lb["any load balancer<br/>no sticky sessions"]
+    subgraph node3["node 3"]
+        app3["bin/app"] --- db3[("SQLite")]
+        app3 --- nats3["NATS + JetStream"]
+    end
+    subgraph node2["node 2"]
+        app2["bin/app"] --- db2[("SQLite")]
+        app2 --- nats2["NATS + JetStream"]
+    end
+    subgraph node1["node 1"]
+        app1["bin/app"] --- db1[("SQLite")]
+        app1 --- nats1["NATS + JetStream"]
+    end
+    lb --> app3
+    lb --> app2
+    lb --> app1
+    nats3 <-- "routes" --> nats2
+    nats2 <-- "routes" --> nats1
+```
+
+The NATS servers route to each other (every pair), forming one JetStream cluster that stores every stream on
+three nodes (R3). Each node's SQLite is its own projection of the same log.
+
 - **Same binary** (0035): `APP_NATS_CLUSTER` (this node's route address) and `APP_NATS_ROUTES` (every node's)
   make the embedded server a cluster member. `APP_NATS_CLUSTER_SECRET` guards the routes,
   `APP_NATS_CLUSTER_NAME` names the cluster and `APP_NATS_REPLICAS` sets copies per stream (default min(3,
@@ -406,6 +588,26 @@ func Modules() []kernel.Module {
         home.Module(), example.Module(),
     }
 }
+```
+
+```mermaid
+flowchart TB
+    main["cmd/app<br/>kernel.Main(app.Modules()...)"]
+    batteries["internal/modules: batteries<br/>(each one line to remove)<br/>telemetry · email<br/>ratelimit · auth<br/>tenancy · uploads<br/>agent"]
+    features["internal/app: features<br/>home · example<br/>your modules"]
+    subgraph platform["internal/platform: the kernel"]
+        direction LR
+        ports["ports<br/>Identify · Scope<br/>Roles · Users<br/>Mailer · Limiter · Files"]
+        core["catalog · action · eventlog<br/>projection · stream<br/>reactor · jobs"]
+        infra["bus: embedded NATS<br/>db: SQLite<br/>httpx · assets · i18n<br/>tracing · llm"]
+    end
+    main --> batteries
+    main --> features
+    batteries -- "fill" --> ports
+    batteries -- "register" --> core
+    features -- "register actions, events,<br/>projections, routes" --> core
+    core -- "calls" --> ports
+    core -- "runs on" --> infra
 ```
 
 A module is `kernel.ModuleFunc{ID, Fn}`. In `Fn` it adds migrations, catalog entries, projections, stream
