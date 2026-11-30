@@ -63,10 +63,26 @@ func TestAnAppsLookReplacesTheTemplates(t *testing.T) {
 		t.Error("the offline page kept the template's wording")
 	}
 	_, manifest := h.Page(t, ui.ManifestPath)
-	for _, want := range []string{`"name": "Acme"`, `"theme_color": "#fafaf7"`, `"/icon.svg"`} {
+	for _, want := range []string{`"name": "Acme"`, `"background_color": "#fafaf7"`, `"/icon.svg"`} {
 		if !strings.Contains(manifest, want) {
 			t.Errorf("manifest: missing %s in %s", want, manifest)
 		}
+	}
+}
+
+// The manifest's theme_color is fixed at install and Android paints an installed
+// app's navigation bar with it in light and dark alike, so an app with a colour
+// for each scheme sends none (the bar follows the system's scheme), and an app
+// with one look sends it.
+func TestTheManifestHasAThemeColorOnlyForOneLook(t *testing.T) {
+	none := func(string) bool { return false }
+	two := string(ui.Manifest(ui.Brand{Colors: ui.BrandColors{Light: "#fafaf7", Dark: "#1b1a17"}}, none))
+	if strings.Contains(two, "theme_color") || !strings.Contains(two, `"background_color": "#fafaf7"`) {
+		t.Errorf("light and dark: %s", two)
+	}
+	one := string(ui.Manifest(ui.Brand{Colors: ui.BrandColors{Light: "#123456", Dark: "#123456"}}, none))
+	if !strings.Contains(one, `"theme_color": "#123456"`) {
+		t.Errorf("one look: %s", one)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/a-h/templ"
 )
@@ -21,7 +22,11 @@ type Brand struct {
 }
 
 // BrandColors are the browser chrome's colours: theme-color in each scheme, and
-// the manifest's (the splash screen and title bar of an installed app).
+// the manifest's. The manifest has one theme_color, fixed at install, and
+// Android paints an installed app's navigation bar with it in both schemes, so
+// it's only sent when Light and Dark are the same colour. Otherwise the bar
+// keeps the system's colour for the scheme, and theme-color colours the status
+// bar once the page loads. Light is the splash screen's background either way.
 type BrandColors struct {
 	Light, Dark string // theme-color per prefers-color-scheme, e.g. "#f7f7f8"
 }
@@ -73,10 +78,14 @@ func Manifest(b Brand, has func(name string) bool) []byte {
 	if has("root/icon-maskable.png") {
 		icons = append(icons, icon{Src: "/icon-maskable.png", Sizes: "512x512", Type: "image/png", Purpose: "maskable"})
 	}
-	out, _ := json.MarshalIndent(map[string]any{
+	m := map[string]any{
 		"name": b.Name, "short_name": b.ShortName, "start_url": "/", "scope": "/", "display": "standalone",
-		"background_color": b.Colors.Light, "theme_color": b.Colors.Light, "icons": icons,
-	}, "", "  ")
+		"background_color": b.Colors.Light, "icons": icons,
+	}
+	if strings.EqualFold(b.Colors.Light, b.Colors.Dark) {
+		m["theme_color"] = b.Colors.Light // one look in both schemes, so one colour is right in both
+	}
+	out, _ := json.MarshalIndent(m, "", "  ")
 	return out
 }
 
