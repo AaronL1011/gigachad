@@ -25,6 +25,9 @@ times in the reader's language, from messages: "Tomorrow", "Thu", "Tue 3 Mar", "
 The zone database is embedded in the binary. `ui.Ref` shows a thing's name somewhere else, and one
 `ui.Renamed` partial renames every reference on a page.
 
+Fixes: a control's own request (a live preview as you type) no longer resets its `data-reset` form, and
+signing out of a page with a stream no longer lands on "/" when the stream's reset overtook the redirect.
+
 ## M8: docs and generation
 
 `gonew` produces a fresh app that passes `make ci`. `make init` finishes the rename gonew can't do;

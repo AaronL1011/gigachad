@@ -54,7 +54,16 @@ export function installStream(): void {
       if (up !== null) connected = up;
       setState(derive());
     });
-  document.addEventListener("stream.reset", () => location.reload());
+  // The server ended this session's streams (signed out, say): reload, signed out.
+  // Not if the page is already going somewhere, such as the sign-out's own redirect,
+  // which a reload would overtake.
+  let leaving = false;
+  window.addEventListener("beforeunload", () => {
+    leaving = true;
+  });
+  document.addEventListener("stream.reset", () => {
+    if (!leaving) location.reload();
+  });
   on("htmx:sse:after:connection", true);
   on("htmx:sse:before:connection", false);
   on("htmx:sse:error", false);
@@ -115,6 +124,7 @@ export function installStream(): void {
   // The back/forward cache restored a page whose stream was ended: reload for a
   // fresh snapshot and cursor.
   window.addEventListener("pageshow", (e) => {
+    leaving = false;
     if (e.persisted && ended) location.reload();
   });
 }

@@ -30,7 +30,10 @@ export function installForms(): void {
   document.addEventListener("htmx:after:request", (e) => {
     const { ctx } = (e as CustomEvent<{ ctx: Ctx }>).detail;
     const status = ctx.response?.status ?? 0;
-    if (status >= 200 && status < 300) done(ctx.sourceElement.closest("form"));
+    // A control's own request (a live preview as you type) isn't the form's: it
+    // leaves the form as it is.
+    const el = ctx.sourceElement;
+    if (status >= 200 && status < 300 && !el.matches("input, select, textarea")) done(el.closest("form"));
   });
   document.addEventListener("action:queued", (e) => done((e.target as Element).closest("form")));
 
