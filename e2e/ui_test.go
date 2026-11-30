@@ -117,6 +117,7 @@ func TestCommandPalette(t *testing.T) {
 	open()
 	pick("mmbrs") // fuzzy: letters in order, here in a keyword (an app may reword the label)
 	p.Wait("on workspace settings", func() bool { return p.Path() == "/workspace" })
+	p.MustWaitLoad() // the address changes before the new page's script has run
 
 	// Escape closes; the hotkey reopens on any page.
 	open()
