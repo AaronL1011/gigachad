@@ -1,4 +1,4 @@
-// Command budget enforces the performance budgets in PLAN.md §7 against a real
+// Command budget enforces the performance budgets (README, Budgets) against a real
 // production binary. `make budget` runs it, and it fails the build when any budget is
 // exceeded.
 //

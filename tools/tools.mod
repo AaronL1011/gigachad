@@ -7,6 +7,7 @@ toolchain go1.27.4
 tool (
 	github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 	github.com/sqlc-dev/sqlc/cmd/sqlc
+	golang.org/x/tools/cmd/gonew
 	golang.org/x/vuln/cmd/govulncheck
 )
 

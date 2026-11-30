@@ -102,7 +102,7 @@ export function installStream(): void {
   // mid-read, the extension retries, and htmx logs a network error on every
   // navigation. A detached element is the extension's signal to stop for good;
   // aborting then ends the current read. This reaches into the extension's
-  // per-element state (pinned vendor version, see web/vendor/htmx/VERSION).
+  // per-element state (pinned vendor version, see web/third_party/htmx/VERSION).
   window.addEventListener("pagehide", () => {
     for (const el of document.querySelectorAll("[hx-sse\\:connect]")) {
       const sse = (el as SSEElement)._htmx?.sse;

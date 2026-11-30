@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app"
+	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/agent"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/auth/authtest"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/id"
@@ -29,7 +30,7 @@ func join(t *testing.T, h *kerneltest.Harness, owner, guest *kerneltest.Client, 
 // With the whole app: a conversation is its owner's alone, and the assistant
 // acts with its owner's rights, no more.
 func TestTheAssistantIsPrivateAndHasOnlyItsUsersRights(t *testing.T) {
-	h := kerneltest.Start(t, app.Modules()...)
+	h := kerneltest.Start(t, example.With(app.Modules())...)
 	script := fake.NewScript(fake.Say("Hi Alice."))
 	h.K.Models.Add(llm.Endpoint{Name: "test", API: llm.Fake, Model: "script"}, script)
 	alice, bob := h.NewClient(), h.NewClient()

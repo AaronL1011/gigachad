@@ -89,10 +89,10 @@ type ModuleFunc struct {
 func (m ModuleFunc) Name() string             { return m.ID }
 func (m ModuleFunc) Register(k *Kernel) error { return m.Fn(k) }
 
-// Kernel exposes the shared services modules build on.
 // OfflinePath is the page the service worker shows for pages this device hasn't saved.
 const OfflinePath = "/offline"
 
+// Kernel exposes the shared services modules build on.
 type Kernel struct {
 	Config config.Config
 	Log    *slog.Logger

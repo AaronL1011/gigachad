@@ -23,7 +23,7 @@ func cluster(t *testing.T, n int, extra func(node int) []kernel.Module) []*kerne
 	t.Helper()
 	began := time.Now()
 	hs := kerneltest.Cluster(t, n, func(i int) []kernel.Module {
-		mods := app.Modules()
+		mods := example.With(app.Modules())
 		if extra != nil {
 			mods = append(mods, extra(i)...)
 		}

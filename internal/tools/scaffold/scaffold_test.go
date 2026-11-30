@@ -55,7 +55,7 @@ func TestNewModuleBuildsAndPasses(t *testing.T) {
 	}
 	run(t, dir, "go", "run", "./cmd/new", "-name", "widgets") // refuses to overwrite: must fail
 	run(t, dir, "go", "tool", "templ", "generate", "-log-level", "error", "-path", "internal/app/widgets")
-	run(t, dir, "go", "tool", "-modfile=tools/go.mod", "sqlc", "generate")
+	run(t, dir, "go", "tool", "-modfile=tools/tools.mod", "sqlc", "generate")
 	run(t, dir, "go", "vet", "./internal/app/...")
 	run(t, dir, "go", "test", "-count=1", "./internal/app/widgets/", "./internal/app/")
 

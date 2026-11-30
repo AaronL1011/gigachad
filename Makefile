@@ -1,5 +1,7 @@
 # bootstrap-template: the whole developer workflow.
-# Go tools are pinned in go.mod (templ) and tools/go.mod (lint, vuln) and run via `go tool`.
+# Go tools are pinned in go.mod (templ) and tools/tools.mod (lint, vuln, sqlc, gonew) and run via
+# `go tool`. tools.mod isn't named go.mod so it isn't a nested module: gonew and the module proxy
+# would leave a nested module out of the copy.
 # Node is used only by `make check` (TypeScript 7 type-checking and Biome), never to build or run.
 
 .DEFAULT_GOAL := help
@@ -8,11 +10,20 @@ SHELL := /bin/bash
 MAKEFLAGS += --no-print-directory
 
 GO     ?= go
-TOOLS  := $(GO) tool -modfile=tools/go.mod
+TOOLS  := $(GO) tool -modfile=tools/tools.mod
 BIN    := bin/app
 NODE_BIN := node_modules/.bin
 
 export CGO_ENABLED ?= 0
+
+## —— Start ————————————————————————————————————————————————
+.PHONY: init
+init: ## After gonew: finish the rename, generate, start a git repository
+	@$(GO) run ./cmd/rename
+	@$(MAKE) gen
+	@gofmt -w -s $$(find . -name '*.go' -not -name '*_templ.go' -not -path './node_modules/*' -not -path './tmp/*')
+	@git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { git init -q && git add -A && echo "init: started a git repository (nothing committed yet)"; }
+	@echo "init: ready. make dev runs it; make ci checks everything"
 
 ## —— Develop ———————————————————————————————————————————————
 .PHONY: dev
@@ -87,6 +98,10 @@ bench: build ## Load test (SSE fan-out, actions/s): one node, then a 3-node clus
 	@echo
 	@$(GO) run ./cmd/loadgen -nodes 3 -conns 9000 $(BENCH_FLAGS)
 
+.PHONY: fresh
+fresh: ## Generate a new app from this tree with gonew, then run make init and make ci in it
+	@$(GO) run ./cmd/fresh $(FRESH_FLAGS)
+
 .PHONY: ci
 ci: check test budget e2e ## Everything CI runs
 	@git diff --exit-code --stat -- web/gen '*/store/*.go' '*messages_gen.go' || { echo "generated code is stale: run make gen and commit"; exit 1; }
@@ -102,10 +117,10 @@ run: build ## Build and run the production binary
 	@./$(BIN)
 
 ## —— Maintain ——————————————————————————————————————————————
-HTMX_VERSION ?= $(shell cat web/vendor/htmx/VERSION)
+HTMX_VERSION ?= $(shell cat web/third_party/htmx/VERSION)
 .PHONY: vendor
 vendor: ## Refresh vendored htmx (HTMX_VERSION=x.y.z) and re-pin checksums
-	@cd web/vendor/htmx && for f in htmx.min.js ext/hx-sse.min.js htmx.d.ts; do \
+	@cd web/third_party/htmx && for f in htmx.min.js ext/hx-sse.min.js htmx.d.ts; do \
 		curl -sSfL --max-time 30 -o "$$(basename $$f)" "https://cdn.jsdelivr.net/npm/htmx.org@$(HTMX_VERSION)/dist/$$f"; done \
 		&& shasum -a 256 htmx.min.js hx-sse.min.js htmx.d.ts > SHA256SUMS && echo $(HTMX_VERSION) > VERSION
 	@echo "htmx $(HTMX_VERSION) vendored; review the diff and commit"
@@ -113,7 +128,8 @@ vendor: ## Refresh vendored htmx (HTMX_VERSION=x.y.z) and re-pin checksums
 .PHONY: tidy
 tidy: ## Tidy Go modules
 	@$(GO) mod tidy
-	@cd tools && $(GO) mod tidy
+	@cd tools && cp tools.mod go.mod && cp tools.sum go.sum && \
+		{ if $(GO) mod tidy; then s=0; else s=$$?; fi; mv go.mod tools.mod; mv go.sum tools.sum; exit $$s; }
 
 .PHONY: clean
 clean: ## Remove build output

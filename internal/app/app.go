@@ -2,7 +2,8 @@
 // cmd/app runs it, and end-to-end tests boot the same list.
 //
 // Each line is a module. To remove a battery or feature, delete its line and its
-// folder. Order matters only where a module builds on a port another one sets.
+// folder. Order doesn't matter for ports (they're read when used); it orders what
+// modules add in turn, such as middleware.
 package app
 
 import (
@@ -32,7 +33,7 @@ func Modules() []kernel.Module {
 
 		// Features.
 		home.Module(),
-		example.Module(), // reference module: delete freely
+		example.Module(), // reference module: remove this line freely (tests keep it as their fixture)
 		// make new adds modules here.
 	}
 }

@@ -87,7 +87,7 @@ func Unscoped(ctx context.Context) context.Context {
 }
 
 // bodyAttrs carries the principal to the client: data-role for role-dependent CSS
-// (D11), data-scope so offline state stays with the account and workspace it was
+// (decision 0011), data-scope so offline state stays with the account and workspace it was
 // made in.
 func bodyAttrs(ctx context.Context) templ.Attributes {
 	if ctx.Value(unscopedKey{}) != nil {

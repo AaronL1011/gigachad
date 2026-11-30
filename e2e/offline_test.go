@@ -47,6 +47,7 @@ func done(p *e2e.Page, title string) bool {
 // Changes made offline show at once, survive a reload from the saved page, and
 // reach everyone once the network is back.
 func TestOfflineChangesSyncWhenBackOnline(t *testing.T) {
+	e2e.NeedsOfflineExample(t)
 	app := e2e.Start(t)
 	alice := app.Member(t, "alice@example.com", "Acme")
 	bob := app.Join(t, alice, "bob@example.com")
@@ -95,6 +96,7 @@ func TestOfflineChangesSyncWhenBackOnline(t *testing.T) {
 // made, not when it arrived: an edit made offline before someone else's loses to
 // it, one made after wins, and edits to different fields both stay.
 func TestConcurrentOfflineEditsConverge(t *testing.T) {
+	e2e.NeedsOfflineExample(t)
 	app := e2e.Start(t)
 	alice := app.Member(t, "alice@example.com", "Acme")
 	bob := app.Join(t, alice, "bob@example.com")
@@ -134,6 +136,7 @@ func TestConcurrentOfflineEditsConverge(t *testing.T) {
 // A queued change the server refuses (its note was deleted meanwhile) is undone,
 // with a toast saying why.
 func TestRefusedOfflineChangeIsUndone(t *testing.T) {
+	e2e.NeedsOfflineExample(t)
 	app := e2e.Start(t)
 	alice := app.Member(t, "alice@example.com", "Acme")
 	bob := app.Join(t, alice, "bob@example.com")
@@ -155,6 +158,7 @@ func TestRefusedOfflineChangeIsUndone(t *testing.T) {
 // Changes queued in a tab that's then closed are sent from the next page opened,
 // not lost.
 func TestQueuedChangesOutliveTheTab(t *testing.T) {
+	e2e.NeedsOfflineExample(t)
 	app := e2e.Start(t)
 	alice := app.Member(t, "alice@example.com", "Acme")
 	ready(alice)

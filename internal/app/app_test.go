@@ -21,7 +21,7 @@ var inviteRe = regexp.MustCompile(`/invites/[0-9a-f-]{36}`)
 // other's edits live; a user in another tenant sees nothing, and can't touch them.
 // Then the access changes take effect at once.
 func TestTwoUsersShareATenantAThirdSeesNothing(t *testing.T) {
-	h := kerneltest.Start(t, app.Modules()...)
+	h := kerneltest.Start(t, example.With(app.Modules())...)
 	alice, bob, carol := h.NewClient(), h.NewClient(), h.NewClient()
 	authtest.SignIn(t, alice, "alice@example.com")
 	bobID := authtest.SignIn(t, bob, "bob@example.com")
@@ -153,7 +153,7 @@ func tenantOf(t *testing.T, h *kerneltest.Harness, c *kerneltest.Client) string 
 // The offline page is cached by the service worker for every visitor, so it
 // carries no one's identity.
 func TestOfflinePageIsAnonymous(t *testing.T) {
-	h := kerneltest.Start(t, app.Modules()...)
+	h := kerneltest.Start(t, example.With(app.Modules())...)
 	alice := h.NewClient()
 	authtest.SignIn(t, alice, "alice@example.com")
 	createWorkspace(t, alice, "Acme")

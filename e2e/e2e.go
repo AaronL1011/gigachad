@@ -38,6 +38,7 @@ import (
 	"github.com/ysmood/gson"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app"
+	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/auth/authtest"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kernel"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kerneltest"
@@ -117,7 +118,7 @@ type App struct {
 func StartCluster(t *testing.T, n int) []*App {
 	t.Helper()
 	b := sharedBrowser(t)
-	hs := kerneltest.Cluster(t, n, func(int) []kernel.Module { return app.Modules() })
+	hs := kerneltest.Cluster(t, n, func(int) []kernel.Module { return example.With(app.Modules()) })
 	apps := make([]*App, n)
 	for i, h := range hs {
 		apps[i] = &App{Harness: h, browser: b}
@@ -130,11 +131,25 @@ func StartCluster(t *testing.T, n int) []*App {
 	return apps
 }
 
+// NeedsOfflineExample skips a test that queues the example's actions offline when
+// internal/app/app.go doesn't serve the example. The tests still boot it as their
+// fixture, but the client's offline rules (web/gen) are generated from the app's
+// own module list, so the browser can't queue its actions.
+func NeedsOfflineExample(t *testing.T) {
+	t.Helper()
+	for _, m := range app.Modules() {
+		if m.Name() == "example" {
+			return
+		}
+	}
+	t.Skip("e2e: the example isn't in internal/app/app.go, so the generated client has no offline rules for it")
+}
+
 // Start boots the app's modules in a fresh data directory.
 func Start(t *testing.T) *App {
 	t.Helper()
 	b := sharedBrowser(t)
-	h := kerneltest.Start(t, app.Modules()...)
+	h := kerneltest.Start(t, example.With(app.Modules())...)
 	if !h.K.Assets.Has("app.js") {
 		t.Fatal("e2e: web assets aren't built: run make web")
 	}

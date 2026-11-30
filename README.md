@@ -5,19 +5,26 @@ A hyper-minimal, performant, scalable web stack template. Go on the server, hype
 every message a well-known, versioned Go struct.
 
 The template ships mechanisms, not product features. Apps are generated from it and own
-their copy. The only domain code here is `internal/app/example`, a small deletable notes
-module that exercises everything end to end. Run `make dev`, sign in (the link lands in
+their copy. The only domain code here is `internal/app/example`, a small notes module that
+exercises everything end to end (an app takes it out with one line; see
+[the example module](docs/guides/new-app.md#the-example-module)). Run `make dev`, sign in (the link lands in
 the dev mailbox at `/_dev/mail`), create a workspace, invite a second address and open
 `/example` as both users. Then open `/assistant` and ask it to work the notes.
 
-## Quick start
+## Start an app
 
 ```sh
-make dev      # http://localhost:8080, with live reload
+go run golang.org/x/tools/cmd/gonew@latest github.com/aaronl1011/bootstrap-template example.com/acme
+cd acme && make init   # finishes the rename, generates, starts a git repository
+make dev               # http://localhost:8080, with live reload
 ```
 
 Requires Go (the right toolchain is fetched automatically from `go.mod`). Node is only
-needed for `make check`.
+needed for `make check`, Chrome for `make e2e`. See [starting a new app](docs/guides/new-app.md)
+and [adding a feature](docs/guides/adding-a-feature.md).
+
+**Docs:** [architecture](docs/architecture.md) · [guides](docs/README.md) ·
+[decisions](docs/decisions/) · [backlog](docs/backlog.md) · [changelog](CHANGELOG.md)
 
 ## How a change flows
 
@@ -212,8 +219,8 @@ then three, with SSE fan-out and actions per second (`cmd/loadgen`):
 | Writes (64 writers, read-your-writes) | 10,900/s, p99 11 ms | 7,800/s, p99 32 ms |
 
 Past about 100,000 deliveries per second the laptop's kernel runs out of socket buffers
-(it holds both ends of every stream), so these numbers are a floor. More in PLAN.md
-(From M7).
+(it holds both ends of every stream), so these numbers are a floor. More in
+[the architecture](docs/architecture.md#clusters) and [deploying](docs/guides/deploying.md).
 
 ## UI kit
 
@@ -251,7 +258,8 @@ from there, using `internal/app/example` as the reference:
 | `views.templ`  | pages and stream partials (`<hx-partial>`) |
 | `example.go`   | `Module()`: wiring, routes, `stream.On` renderers |
 
-Then add one line to `internal/app/app.go`. `internal/platform/kerneltest` boots a real
+[Adding a feature](docs/guides/adding-a-feature.md) walks through a new action end to end.
+`internal/platform/kerneltest` boots a real
 kernel (embedded NATS, SQLite, HTTP) per test for end-to-end checks, and
 `internal/modules/auth/authtest` signs test clients in as different users. Page routes
 that need a workspace use `k.RequireMember(handler)`, and per-role markup differences use
@@ -261,6 +269,7 @@ CSS (`data-write` controls are hidden from viewers).
 
 | Command        | What it does |
 |----------------|--------------|
+| `make init`    | After gonew: finish the rename, generate, start a git repository |
 | `make dev`     | Live reload: Go/templ changes restart the server, CSS hot-swaps, JS reloads |
 | `make gen`     | Generate code: messages, templ, sqlc, catalog → TS types + JSON Schema |
 | `make check`   | gofmt, templ fmt, go vet, golangci-lint, tsc (TS 7), Biome, govulncheck |
@@ -273,10 +282,11 @@ CSS (`data-write` controls are hidden from viewers).
 | `make bench`   | Load test: SSE fan-out and actions/s, on one node, then three (`BENCH_FLAGS` to vary) |
 | `make build`   | Static, CGO-free binary with embedded, precompressed assets → `bin/app` |
 | `make ci`      | `check` + `test` + `budget` + `e2e` |
+| `make fresh`   | Generate an app from this tree with gonew, then `make init` and `make ci` in it (`FRESH_FLAGS=-drop-example`) |
 
 ## Budgets (enforced)
 
-| Budget | Limit | M7 actual |
+| Budget | Limit | M8 actual |
 |--------|-------|-----------|
 | JS, first route (gzip) | 30 KB | 26.0 KB (htmx 4 + SSE ext + platform client + UI kit + passkeys + offline + i18n) |
 | CSS, first route (gzip) | 10 KB | 4.7 KB |
@@ -297,6 +307,8 @@ cmd/dev            development loop
 cmd/webbuild       esbuild (Go API) → web/dist
 cmd/budget         budget enforcement
 cmd/new            module scaffolder (make new; templates in internal/tools/scaffold)
+cmd/rename         rename the module path everywhere (make init runs it after gonew)
+cmd/fresh          make fresh: gonew → make init → make ci, from this tree
 cmd/cluster        make cluster: n nodes + a load balancer (internal/tools/cluster)
 cmd/loadgen        make bench: SSE fan-out and action throughput
 e2e/               browser tests: e2e.Start, Member/SignIn/Join/Visitor pages, Offline/Online
@@ -314,7 +326,9 @@ internal/app       app.go (the module list) and feature modules (one folder each
 web/               styles (layered vanilla CSS), components (TS custom elements: toasts, palette,
                    sortable list, …), lib (client runtime: actions, forms, dialogs, hotkeys,
                    stream, offline + outbox), sw (service worker), gen (generated types),
-                   vendored htmx
+                   third_party (vendored htmx)
+tools/tools.mod    lint, vuln, sqlc and gonew, pinned apart from the app's go.mod
+docs/              architecture, guides, decisions, backlog
 ```
 
 ## Configuration
@@ -334,6 +348,9 @@ Agents), `APP_AGENT_NAME`, `APP_AGENT_INSTRUCTIONS`, `APP_AGENT_MAX_STEPS`,
 `APP_UPLOAD_MAX` (uploads); `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME` and the other
 standard `OTEL_*` settings, `http/json` only (telemetry). Passkeys need a domain
 (`localhost` works); on a bare IP only magic links are offered.
+
+[Deploying](docs/guides/deploying.md) covers production: TLS, health checks, backups and
+clusters.
 
 ## License
 

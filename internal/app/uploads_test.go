@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/aaronl1011/bootstrap-template/internal/app"
+	"github.com/aaronl1011/bootstrap-template/internal/app/example"
 	"github.com/aaronl1011/bootstrap-template/internal/modules/auth/authtest"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/blob"
 	"github.com/aaronl1011/bootstrap-template/internal/platform/kerneltest"
@@ -20,7 +21,7 @@ import (
 // only. Another workspace that uploads the same bytes gets its own copy, and a
 // viewer can look but not upload.
 func TestFilesStayInTheirWorkspace(t *testing.T) {
-	h := kerneltest.Start(t, app.Modules()...)
+	h := kerneltest.Start(t, example.With(app.Modules())...)
 	alice, vic, carol := h.NewClient(), h.NewClient(), h.NewClient()
 	authtest.SignIn(t, alice, "alice@example.com")
 	authtest.SignIn(t, vic, "vic@example.com")

@@ -4,7 +4,7 @@
 //	web/lib/app.ts      → dist/app.js     (ES module, all web components)
 //	web/sw/sw.ts        → dist/sw.js      (classic script, served at /sw.js)
 //	web/styles/app.css  → dist/app.css    (bundled @import layers, minified)
-//	web/vendor/htmx/*   → dist/vendor.js  (checksum-verified, concatenated)
+//	web/third_party/htmx/*   → dist/vendor.js  (checksum-verified, concatenated)
 //	web/dev/reload.ts   → dist/dev.js     (dev only)
 //	web/static/**       → dist/**         (copied; root/ is served at /)
 //
@@ -87,7 +87,7 @@ func Watch(ctx context.Context, o Options, logf func(string, ...any)) error {
 		}
 	}
 
-	last := stamp(o.web("static"), o.web("vendor"))
+	last := stamp(o.web("static"), o.web("third_party"))
 	t := time.NewTicker(300 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -95,7 +95,7 @@ func Watch(ctx context.Context, o Options, logf func(string, ...any)) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			if s := stamp(o.web("static"), o.web("vendor")); s != last {
+			if s := stamp(o.web("static"), o.web("third_party")); s != last {
 				last = s
 				if err := errors.Join(Vendor(o), CopyStatic(o)); err != nil {
 					logf("web: %v", err)
@@ -152,7 +152,7 @@ func swOptions(o Options) api.BuildOptions {
 
 // Vendor verifies vendored files against SHA256SUMS and writes dist/vendor.js.
 func Vendor(o Options) error {
-	dir := o.web("vendor", "htmx")
+	dir := o.web("third_party", "htmx")
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
 		return err
