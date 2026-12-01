@@ -1,8 +1,13 @@
+<p align="center">
+  <img src="./logo.png" alt="gigachad logo" width="128">
+</p>
+
 # gigachad bootstrap template
 
 A hyper-minimal, performant, scalable web stack template. Go on the server, hypermedia
 (htmx 4) on the client, vanilla web components where interaction quality demands it, and
-every message a well-known, versioned Go struct.
+every message a well-known, versioned Go struct. Save your agent burning tokens re-inventing the wheel,
+gigachad can take 99% of ideas into production within hours.
 
 The template ships mechanisms, not product features. Apps are generated from it and own
 their copy. The only domain code here is `internal/app/example`, a small notes module that
